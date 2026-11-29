@@ -252,6 +252,43 @@ describe('上层背景的绘制', () => {
     }, list)
     expect(list.count).toBe(2)
   })
+
+  it('上层背景里绘制下层玻璃时透传 simplified 状态', () => {
+    function run(simplified: boolean): number {
+      const { fake, volumes, stack, base } = setup()
+      fake.gpu.frame.begin()
+      const surfaces = [
+        surface(1, 100, 100),
+        surface(2, 150, 150, { 'data-glass-layer': '1' }),
+      ]
+      volumes.group(surfaces, surfaces.length, 1000, 600)
+      volumes.setSource(0, base.view)
+      stack.plan(volumes, base, [], [], new Float64Array(0), 0, 1000, 600, 1, simplified)
+      let current = ''
+      let volumeOffset = -1
+      const pass = {
+        setPipeline(pipeline: { label?: string }) {
+          current = String(pipeline.label ?? '')
+        },
+        setBindGroup(index: number, _group: GPUBindGroup, offsets?: Uint32Array) {
+          if (index === 0 && offsets && current.startsWith('volume:'))
+            volumeOffset = offsets[0]!
+        },
+        draw() {},
+        end() {},
+      }
+      const encoder = {
+        beginRenderPass: () => pass,
+      } as unknown as GPUCommandEncoder
+      fake.gpu.frame.beginEncoding()
+      stack.encode(encoder)
+      expect(volumeOffset).toBeGreaterThanOrEqual(0)
+      return fake.gpu.frame.data[volumeOffset / 4 + HEADER_FLOATS + 6]!
+    }
+
+    expect(run(false)).toBe(0)
+    expect(run(true)).toBe(1)
+  })
 })
 
 describe('局部模糊的余量', () => {

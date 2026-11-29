@@ -425,7 +425,7 @@ export class VolumeGroups {
     }
   }
 
-  drawInto(list: DrawList, plan: VolumeGroupPlan, limit: CoverRect, cssWidth: number, cssHeight: number, targetWidth: number, targetHeight: number): void {
+  drawInto(list: DrawList, plan: VolumeGroupPlan, limit: CoverRect, cssWidth: number, cssHeight: number, targetWidth: number, targetHeight: number, simplified = false): void {
     const bounds = plan.bounds
     const left = Math.max(bounds.left, limit.left)
     const top = Math.max(bounds.top, limit.top)
@@ -433,7 +433,7 @@ export class VolumeGroups {
     const bottom = Math.min(bounds.bottom, limit.bottom)
     if (right <= left || bottom <= top)
       return
-    this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, false)
+    this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, simplified)
   }
 
   encode(encoder: GPUCommandEncoder): void {

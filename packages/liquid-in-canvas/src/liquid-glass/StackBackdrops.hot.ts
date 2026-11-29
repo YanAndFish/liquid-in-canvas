@@ -53,6 +53,7 @@ export class StackBackdrops {
     cssWidth: number,
     cssHeight: number,
     blurScale = 1,
+    simplified = false,
   ): void {
     const planner = volumes.groups
     const width = Math.max(1, Math.ceil(cssWidth))
@@ -87,7 +88,7 @@ export class StackBackdrops {
       for (let i = 0; i < planner.count; i++) {
         const plan = planner.plans[i]!
         if (plan.level < level && plan.viewerOrders[level]! < Infinity)
-          volumes.drawInto(stack.list, plan, plan.seenRegions[level]!, cssWidth, cssHeight, width, height)
+          volumes.drawInto(stack.list, plan, plan.seenRegions[level]!, cssWidth, cssHeight, width, height, simplified)
       }
       for (let i = 0; i < contentCount; i++) {
         const plan = plans[i]

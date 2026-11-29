@@ -261,9 +261,9 @@ export class GlassFrame {
       blur.plan(composed.group, viewWidth, viewHeight, maxBlur * maxBlur + REFLECTION_VARIANCE, null, this.blurScale)
     else
       blur.plan(composed.group, 0, 0, 0)
-    volumes.setSource(0, composed.view)
-    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight, this.blurScale)
     const shading = this.shading
+    volumes.setSource(0, composed.view)
+    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight, this.blurScale, shading.simplified === true)
     shading.pixelWidth = this.canvas.width
     shading.pixelHeight = this.canvas.height
     shading.cssWidth = viewWidth
