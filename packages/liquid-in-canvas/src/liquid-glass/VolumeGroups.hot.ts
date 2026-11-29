@@ -13,14 +13,16 @@ import { CLEAR_TRANSPARENT, HEADER_FLOATS } from '../frame'
 import { SLOT_CANVAS, SLOT_TARGET } from '../gpu'
 import { glassVolumeRenderOrder } from '../render-order'
 import { linearTint, srgbToLinear } from './color'
+import { MASK_FLOATS } from './content-shader'
+import { writeContentMask } from './content.hot'
 import { bindFieldTextures, FIELD_MAX_MEMBERS } from './field-cache'
 import { GlassGroups, surfaceScale, writePressedBox } from './fusion.hot'
-import { createFieldCache, createProfileTable, createStackLevels, createVolumeBands, createVolumePlan, growInt32 } from './pools'
+import { createFieldCache, createMaskedLevels, createProfileTable, createStackLevels, createVolumeBands, createVolumePlan, growInt32 } from './pools'
 import { profileBevelHeight, profileBevelWidth, profileHalfDepth } from './profile'
 import { assignStackLevels, MAX_STACK_LEVELS, stackMargin } from './stack.hot'
 import { HYBRID_CLIP_PAD, hybridLateral } from './volume-hybrid-shader'
 import { memberCornered, writeFusionProximity } from './volume-members.hot'
-import { bindVolumeTextures, createFieldBakePipelines, createVolumePipelines, VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from './volume-shader'
+import { bindVolumeTextures, createFieldBakePipelines, createMaskedBlitPipelines, createVolumePipelines, VOLUME_GROUP_FLOATS, VOLUME_MASK_FLOATS, VOLUME_MEMBER_FLOATS } from './volume-shader'
 
 export interface VolumeShading {
   scale: number
@@ -37,9 +39,13 @@ export interface VolumeGroupPlan extends StackGroup {
   count: number
   readonly bounds: CoverRect
   order: number
+  paintOrder: number
   layer: number
   variance: number
   margin: number
+  readonly occluders: VolumeSurface[]
+  occluderCount: number
+  occluded: boolean
   ceiling: number
   reach: number
   apart: number
@@ -55,7 +61,68 @@ export interface VolumeBand {
   cover: CoverBuilder
 }
 
+export interface MaskedLevel {
+  target: RenderTarget
+  list: DrawList
+}
+
 const NESTED_ORDER_STEP = 0.0001
+
+function coversBounds(bounds: CoverRect, surface: VolumeSurface): boolean {
+  const scale = surfaceScale(surface)
+  const cx = surface.left + surface.width / 2
+  const cy = surface.top + surface.height / 2
+  const hx = surface.width / 2 * (1 + surface.press * 0.018) * scale + 0.5
+  const hy = surface.height / 2 * (1 - surface.press * 0.025) * scale + 0.5
+  const clip = surface.clip
+  const left = Math.max(cx - hx, clip[0]! - 0.5)
+  const top = Math.max(cy - hy, clip[1]! - 0.5)
+  const right = Math.min(cx + hx, clip[2]! + 0.5)
+  const bottom = Math.min(cy + hy, clip[3]! + 0.5)
+  return left < right
+    && top < bottom
+    && bounds.left < right
+    && bounds.right > left
+    && bounds.top < bottom
+    && bounds.bottom > top
+}
+
+function maskSdf(x: number, y: number, surface: VolumeSurface): number {
+  const scale = surfaceScale(surface)
+  const cx = surface.left + surface.width / 2
+  const cy = surface.top + surface.height / 2
+  const hx = surface.width / 2 * (1 + surface.press * 0.018) * scale
+  const hy = surface.height / 2 * (1 - surface.press * 0.025) * scale
+  const lx = x - cx
+  const ly = y - cy
+  const radii = surface.options.radius
+  const corner = Math.min(
+    lx < 0
+      ? (ly < 0
+          ? radii[0]
+          : radii[3])
+      : (ly < 0
+          ? radii[1]
+          : radii[2]),
+    Math.min(hx, hy),
+  )
+  const qx = Math.abs(lx) - hx + corner
+  const qy = Math.abs(ly) - hy + corner
+  const distance = Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - corner
+  const clip = surface.clip
+  const clipped = Math.max(
+    Math.max(clip[0]! - x, x - clip[2]!),
+    Math.max(clip[1]! - y, y - clip[3]!),
+  )
+  return Math.max(distance, clipped)
+}
+
+function fullyCovered(left: number, top: number, right: number, bottom: number, surface: VolumeSurface): boolean {
+  return maskSdf(left, top, surface) <= -0.5
+    && maskSdf(right, top, surface) <= -0.5
+    && maskSdf(left, bottom, surface) <= -0.5
+    && maskSdf(right, bottom, surface) <= -0.5
+}
 
 function materialized(surface: VolumeSurface): number {
   return Math.min(1.3, Math.max(0, surface.materialize))
@@ -63,6 +130,10 @@ function materialized(surface: VolumeSurface): number {
 
 function settled(surface: VolumeSurface): number {
   return Math.min(1, materialized(surface))
+}
+
+function volumeAlpha(surface: VolumeSurface): number {
+  return Math.min(1, Math.max(0, surface.opacity * Math.min(1, materialized(surface) * 3)))
 }
 
 export function volumeHalfDepth(surface: VolumeSurface): number {
@@ -121,7 +192,10 @@ function planGroup(plan: VolumeGroupPlan, group: GlassGroup, cssWidth: number, c
   plan.body.right = bodyRight
   plan.body.bottom = bodyBottom
   plan.layer = members[0]!.layer
+  plan.paintOrder = paintOrder
   plan.order = glassVolumeRenderOrder(plan.layer, paintOrder)
+  plan.occluderCount = 0
+  plan.occluded = false
   plan.ceiling = highest + 4
   plan.reach = fusion * 2 * (1 + group.count / 4) + 1
   plan.apart = fusion * 2 * (1 + Math.max(0, group.count - 2) / 4) + 1
@@ -146,6 +220,8 @@ export class VolumePlanner {
     this.count = groups.count
     for (let i = 0; i < this.count; i++)
       this.followHost(this.plans[i]!)
+    for (let i = 0; i < this.count; i++)
+      this.planOccluders(this.plans[i]!)
     if (this.sorted.length < this.count)
       this.sorted = growInt32(this.count)
     assignStackLevels(this.plans, this.count, this.sorted, this.levels, cssWidth, cssHeight)
@@ -173,6 +249,52 @@ export class VolumePlanner {
           plan.order = Math.max(plan.order, other.order + NESTED_ORDER_STEP)
           return
         }
+      }
+    }
+  }
+
+  private planOccluders(plan: VolumeGroupPlan): void {
+    const host = plan.members[0]!.host
+    if (host === null)
+      return
+    const bounds = plan.bounds
+    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
+      plan.occluded = true
+      return
+    }
+    let clipLeft = Infinity
+    let clipTop = Infinity
+    let clipRight = -Infinity
+    let clipBottom = -Infinity
+    for (let i = 0; i < plan.count; i++) {
+      const clip = plan.members[i]!.clip
+      clipLeft = Math.min(clipLeft, clip[0]!)
+      clipTop = Math.min(clipTop, clip[1]!)
+      clipRight = Math.max(clipRight, clip[2]!)
+      clipBottom = Math.max(clipBottom, clip[3]!)
+    }
+    const visLeft = Math.max(bounds.left, clipLeft - 0.5)
+    const visTop = Math.max(bounds.top, clipTop - 0.5)
+    const visRight = Math.min(bounds.right, clipRight + 0.5)
+    const visBottom = Math.min(bounds.bottom, clipBottom + 0.5)
+    if (visRight <= visLeft || visBottom <= visTop) {
+      plan.occluded = true
+      return
+    }
+    for (let i = 0; i < this.count; i++) {
+      const other = this.plans[i]!
+      if (other === plan || other.layer !== plan.layer || other.order >= plan.order)
+        continue
+      for (let j = 0; j < other.count; j++) {
+        const member = other.members[j]!
+        if (member.id === host || member.taper || member.paintOrder <= plan.paintOrder)
+          continue
+        const alpha = volumeAlpha(member)
+        if (alpha <= 0.001 || !coversBounds(bounds, member))
+          continue
+        plan.occluders[plan.occluderCount++] = member
+        if (alpha >= 0.999 && fullyCovered(visLeft, visTop, visRight, visBottom, member))
+          plan.occluded = true
       }
     }
   }
@@ -244,7 +366,7 @@ export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGr
     data[offset + 20] = tint[0] * brightness * tintAlpha
     data[offset + 21] = tint[1] * brightness * tintAlpha
     data[offset + 22] = tint[2] * brightness * tintAlpha
-    data[offset + 23] = member.opacity * Math.min(1, materialized(member) * 3)
+    data[offset + 23] = volumeAlpha(member)
     data[offset + 24] = profileBevelWidth(halfDepth, options.bevelWidth)
     data[offset + 25] = profileBevelHeight(halfDepth, options.bevelHeight)
     data[offset + 26] = options.bevelCurve
@@ -286,12 +408,19 @@ export class VolumeGroups {
   private readonly hybridPipelines: PipelineTable[]
   private readonly fieldPipelines: PipelineTable[]
   private readonly bakePipelines: PipelineTable
+  private readonly maskedBlit: PipelineTable[]
   private profiles: ProfileTable | null = null
   private fields: FieldCache | null = null
   private fieldStore: FieldCache | null = null
   private fieldCache = true
   private optics: GlassOptics = 'raymarch'
   private readonly bands: VolumeBand[]
+  private readonly masked: MaskedLevel[]
+  private maskWidth = 0
+  private maskHeight = 0
+  private maskCssWidth = 0
+  private maskCssHeight = 0
+  private maskSimplified = false
   private readonly onReady: (() => void) | undefined
   private readonly textures = new WeakMap<GPUTextureView, VolumeTextures>()
   private readonly profileTextures = new WeakMap<GPUTextureView, VolumeTextures>()
@@ -308,7 +437,9 @@ export class VolumeGroups {
     this.hybridPipelines = createVolumePipelines(gpu, 'hybrid')
     this.fieldPipelines = createVolumePipelines(gpu, 'field')
     this.bakePipelines = createFieldBakePipelines(gpu)
+    this.maskedBlit = createMaskedBlitPipelines(gpu)
     this.bands = createVolumeBands(gpu)
+    this.masked = createMaskedLevels(gpu)
   }
 
   get groups(): VolumePlanner {
@@ -348,6 +479,11 @@ export class VolumeGroups {
   group(surfaces: readonly VolumeSurface[], count: number, cssWidth: number, cssHeight: number, now = performance.now()): void {
     this.profiles?.release()
     this.fields?.begin(now)
+    this.maskWidth = 0
+    this.maskHeight = 0
+    this.maskSimplified = false
+    for (let level = 0; level < MAX_STACK_LEVELS; level++)
+      this.masked[level]!.list.reset()
     this.planner.build(surfaces, count, cssWidth, cssHeight)
   }
 
@@ -355,9 +491,58 @@ export class VolumeGroups {
     this.sources[level] = view
   }
 
+  beginMasked(shading: VolumeShading): void {
+    this.maskCssWidth = shading.cssWidth
+    this.maskCssHeight = shading.cssHeight
+    this.maskSimplified = shading.simplified === true
+    this.maskWidth = shading.scale >= 1
+      ? shading.pixelWidth
+      : Math.max(1, Math.ceil(shading.pixelWidth * shading.scale))
+    this.maskHeight = shading.scale >= 1
+      ? shading.pixelHeight
+      : Math.max(1, Math.ceil(shading.pixelHeight * shading.scale))
+    this.prepareMaskedLevel(0)
+  }
+
+  prepareMaskedLevel(level: number, fallbackCssWidth = 0, fallbackCssHeight = 0, fallbackSimplified = false): void {
+    const slot = this.masked[level]!
+    slot.list.reset()
+    const planner = this.planner
+    if (planner.count === 0)
+      return
+    const cssWidth = this.maskWidth > 0
+      ? this.maskCssWidth
+      : fallbackCssWidth
+    const cssHeight = this.maskHeight > 0
+      ? this.maskCssHeight
+      : fallbackCssHeight
+    const width = this.maskWidth > 0
+      ? this.maskWidth
+      : Math.max(1, Math.ceil(cssWidth))
+    const height = this.maskHeight > 0
+      ? this.maskHeight
+      : Math.max(1, Math.ceil(cssHeight))
+    if (cssWidth < 1 || cssHeight < 1)
+      return
+    const simplified = this.maskWidth > 0
+      ? this.maskSimplified
+      : fallbackSimplified
+    for (let i = 0; i < planner.count; i++) {
+      const plan = planner.plans[i]!
+      if (plan.level !== level || plan.occluded || plan.occluderCount === 0)
+        continue
+      slot.target.resize(width, height)
+      const bounds = plan.bounds
+      this.push(slot.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, cssWidth, cssHeight, width, height, true, simplified)
+    }
+  }
+
   plan(surfaces: readonly VolumeSurface[], count: number, source: GPUTextureView, shading: VolumeShading, canvas: DrawList, now = performance.now()): void {
     this.group(surfaces, count, shading.cssWidth, shading.cssHeight, now)
     this.setSource(0, source)
+    this.beginMasked(shading)
+    for (let level = 1; level < MAX_STACK_LEVELS; level++)
+      this.prepareMaskedLevel(level)
     this.draw(shading, canvas)
   }
 
@@ -370,8 +555,14 @@ export class VolumeGroups {
       return
     if (shading.scale >= 1) {
       for (let i = 0; i < planner.count; i++) {
-        const bounds = planner.plans[i]!.bounds
-        this.push(canvas, SLOT_CANVAS, planner.plans[i]!, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true, shading.simplified === true)
+        const plan = planner.plans[i]!
+        if (plan.occluded)
+          continue
+        const bounds = plan.bounds
+        if (plan.occluderCount > 0)
+          this.pushMasked(canvas, SLOT_CANVAS, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight)
+        else
+          this.push(canvas, SLOT_CANVAS, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true, shading.simplified === true)
       }
       return
     }
@@ -385,6 +576,8 @@ export class VolumeGroups {
       let order = Infinity
       for (let i = 0; i < planner.count; i++) {
         const plan = planner.plans[i]!
+        if (plan.occluded)
+          continue
         const bandIndex = plan.order >= shading.split
           ? 1
           : 0
@@ -398,11 +591,16 @@ export class VolumeGroups {
       band.target.resize(width, height)
       for (let i = 0; i < planner.count; i++) {
         const plan = planner.plans[i]!
+        if (plan.occluded)
+          continue
         if ((plan.order >= shading.split
           ? 1
           : 0) === index) {
           const bounds = plan.bounds
-          this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true, shading.simplified === true)
+          if (plan.occluderCount > 0)
+            this.pushMasked(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height)
+          else
+            this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true, shading.simplified === true)
         }
       }
       const cover = band.cover
@@ -426,6 +624,8 @@ export class VolumeGroups {
   }
 
   drawInto(list: DrawList, plan: VolumeGroupPlan, limit: CoverRect, cssWidth: number, cssHeight: number, targetWidth: number, targetHeight: number, simplified = false): void {
+    if (plan.occluded)
+      return
     const bounds = plan.bounds
     const left = Math.max(bounds.left, limit.left)
     const top = Math.max(bounds.top, limit.top)
@@ -433,11 +633,23 @@ export class VolumeGroups {
     const bottom = Math.min(bounds.bottom, limit.bottom)
     if (right <= left || bottom <= top)
       return
-    this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, simplified)
+    if (plan.occluderCount > 0)
+      this.pushMasked(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight)
+    else
+      this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, simplified)
   }
 
-  encode(encoder: GPUCommandEncoder): void {
+  encodeFields(encoder: GPUCommandEncoder): void {
     this.fields?.encode(encoder)
+  }
+
+  encodeMasked(encoder: GPUCommandEncoder, level: number): void {
+    const slot = this.masked[level]!
+    if (slot.list.count > 0)
+      this.frame.encodePass(encoder, 'masked', slot.target.view, slot.target.width, slot.target.height, CLEAR_TRANSPARENT, slot.list)
+  }
+
+  encodeBands(encoder: GPUCommandEncoder): void {
     for (let i = 0; i < this.bands.length; i++) {
       const band = this.bands[i]!
       if (band.list.count > 0)
@@ -445,9 +657,18 @@ export class VolumeGroups {
     }
   }
 
+  encode(encoder: GPUCommandEncoder): void {
+    this.encodeFields(encoder)
+    for (let level = 0; level < MAX_STACK_LEVELS; level++)
+      this.encodeMasked(encoder, level)
+    this.encodeBands(encoder)
+  }
+
   dispose(): void {
     for (const band of this.bands)
       band.target.dispose()
+    for (const slot of this.masked)
+      slot.target.dispose()
     this.profiles?.dispose()
     this.fieldStore?.dispose()
     this.fields = null
@@ -479,6 +700,42 @@ export class VolumeGroups {
     const bake = this.bakePipelines.request(count, this.onReady)
     const field = this.fieldPipelines[slot]!.request(count, this.onReady)
     return bake !== null && field !== null
+  }
+
+  private pushMasked(
+    list: DrawList,
+    slot: number,
+    plan: VolumeGroupPlan,
+    left: number,
+    top: number,
+    right: number,
+    bottom: number,
+    cssWidth: number,
+    cssHeight: number,
+    targetWidth: number,
+    targetHeight: number,
+  ): void {
+    const count = plan.occluderCount
+    const start = this.frame.rect(
+      HEADER_FLOATS + count * VOLUME_MASK_FLOATS,
+      left,
+      top,
+      right,
+      bottom,
+      cssWidth,
+      cssHeight,
+      targetWidth,
+      targetHeight,
+    )
+    let offset = start + HEADER_FLOATS
+    const data = this.frame.data
+    for (let i = 0; i < count; i++) {
+      const occluder = plan.occluders[i]!
+      writeContentMask(data, offset, occluder)
+      data[offset + MASK_FLOATS] = volumeAlpha(occluder)
+      offset += VOLUME_MASK_FLOATS
+    }
+    list.push(plan.order, this.maskedBlit[slot]!.get(count), start * 4, this.masked[plan.level]!.target.group)
   }
 
   private push(

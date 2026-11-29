@@ -3,7 +3,7 @@ import type { StackRecord } from './content-order.hot'
 import type { CoverRect } from './cover.hot'
 import type { GlassGroup } from './fusion.hot'
 import type { StackLevel } from './stack.hot'
-import type { VolumeBand, VolumeGroupPlan } from './VolumeGroups.hot'
+import type { MaskedLevel, VolumeBand, VolumeGroupPlan } from './VolumeGroups.hot'
 import { DrawList } from '../frame.hot'
 import { RenderTarget } from '../gpu'
 import { CoverBuilder } from './cover.hot'
@@ -35,10 +35,14 @@ export function createVolumePlan(): VolumeGroupPlan {
     body: createCoverRect(),
     valid: createCoverRect(),
     order: 0,
+    paintOrder: 0,
     layer: 0,
     variance: 0,
     margin: 0,
     level: 0,
+    occluders: [],
+    occluderCount: 0,
+    occluded: false,
     viewerOrders: Array.from<number>({ length: MAX_STACK_LEVELS }).fill(Infinity),
     contentSeen: Array.from<boolean>({ length: MAX_STACK_LEVELS }).fill(false),
     seenRegions: Array.from({ length: MAX_STACK_LEVELS }, createCoverRect),
@@ -66,6 +70,13 @@ export function createVolumeBands(gpu: StageGpu): VolumeBand[] {
     rects: [],
     rectCount: 0,
     cover: new CoverBuilder(),
+  }))
+}
+
+export function createMaskedLevels(gpu: StageGpu): MaskedLevel[] {
+  return Array.from({ length: MAX_STACK_LEVELS }, () => ({
+    target: new RenderTarget(gpu),
+    list: new DrawList(),
   }))
 }
 

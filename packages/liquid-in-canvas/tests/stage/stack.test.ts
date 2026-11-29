@@ -289,6 +289,51 @@ describe('上层背景的绘制', () => {
     expect(run(false)).toBe(0)
     expect(run(true)).toBe(1)
   })
+
+  it('更高层玻璃盖住被同层玻璃部分遮挡的嵌套玻璃时，上层背景同样使用遮罩合成嵌套玻璃', () => {
+    const { fake, volumes, stack, base } = setup()
+    fake.gpu.frame.begin()
+    const bar = {
+      ...surface(1, 40, 60),
+      width: 240,
+      height: 56,
+      paintOrder: 0.1,
+    }
+    const tab = {
+      ...surface(2, 48, 66, { 'data-glass-shadow-size': '6', 'data-glass-fusion': '0' }),
+      width: 76,
+      height: 44,
+      host: 1,
+      paintOrder: 0.2,
+    }
+    const header = {
+      ...surface(3, 12, 18, { 'data-glass-radius': '24' }),
+      width: 360,
+      height: 64,
+      paintOrder: 0.8,
+    }
+    const panel = {
+      ...surface(4, 20, 10, { 'data-glass-layer': '2' }),
+      width: 320,
+      height: 200,
+      paintOrder: 0.9,
+    }
+    const surfaces = [bar, tab, header, panel]
+    volumes.group(surfaces, surfaces.length, 1000, 600)
+    volumes.setSource(0, base.view)
+    volumes.beginMasked({
+      scale: 1,
+      pixelWidth: 2000,
+      pixelHeight: 1200,
+      cssWidth: 1000,
+      cssHeight: 600,
+      split: Infinity,
+    })
+    stack.plan(volumes, base, [], [], new Float64Array(0), 0, 1000, 600)
+    expect(levelsOf(volumes.groups)).toEqual({ 1: 0, 2: 1, 3: 0, 4: 2 })
+    const labels = fake.pipelines.map(pipeline => String(pipeline.label))
+    expect(labels).toContain('volume-masked:1:1')
+  })
 })
 
 describe('局部模糊的余量', () => {

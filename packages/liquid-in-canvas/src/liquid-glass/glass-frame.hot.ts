@@ -262,12 +262,13 @@ export class GlassFrame {
     else
       blur.plan(composed.group, 0, 0, 0)
     const shading = this.shading
-    volumes.setSource(0, composed.view)
-    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight, this.blurScale, shading.simplified === true)
     shading.pixelWidth = this.canvas.width
     shading.pixelHeight = this.canvas.height
     shading.cssWidth = viewWidth
     shading.cssHeight = viewHeight
+    volumes.setSource(0, composed.view)
+    volumes.beginMasked(shading)
+    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight, this.blurScale, shading.simplified === true)
     volumes.draw(shading, list)
     if (volumes.settling)
       host.invalidate()
@@ -277,8 +278,13 @@ export class GlassFrame {
   encode(encoder: GPUCommandEncoder): void {
     this.backdrop.encode(encoder)
     this.blurs[0]!.encode(encoder)
-    this.stack.encode(encoder)
-    this.volumes.encode(encoder)
+    this.volumes.encodeFields(encoder)
+    this.volumes.encodeMasked(encoder, 0)
+    for (let level = 1; level < MAX_STACK_LEVELS; level++) {
+      this.stack.encodeLevel(encoder, level)
+      this.volumes.encodeMasked(encoder, level)
+    }
+    this.volumes.encodeBands(encoder)
   }
 
   advanceMotion(seconds: number, pressed: HTMLElement | null, reduced: boolean): boolean {

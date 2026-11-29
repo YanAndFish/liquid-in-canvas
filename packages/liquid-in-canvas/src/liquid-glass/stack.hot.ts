@@ -18,6 +18,7 @@ export interface StackGroup {
   readonly body: CoverRect
   readonly margin: number
   readonly variance: number
+  readonly occluded?: boolean
   level: number
   readonly viewerOrders: number[]
   readonly contentSeen: boolean[]
@@ -116,10 +117,12 @@ export function assignStackLevels(
 
   for (let i = 0; i < count; i++) {
     const above = groups[sorted[i]!]!
+    if (above.occluded)
+      continue
     let level = 0
     for (let j = 0; j < i; j++) {
       const below = groups[sorted[j]!]!
-      if (stackSees(below, above))
+      if (!below.occluded && stackSees(below, above))
         level = Math.max(level, below.level + 1)
     }
     above.level = Math.min(level, MAX_STACK_LEVELS - 1)
@@ -127,7 +130,7 @@ export function assignStackLevels(
       continue
     for (let j = 0; j < i; j++) {
       const below = groups[sorted[j]!]!
-      if (below.level < above.level && stackSees(below, above)) {
+      if (!below.occluded && below.level < above.level && stackSees(below, above)) {
         below.viewerOrders[above.level] = Math.min(below.viewerOrders[above.level]!, above.order)
         includeSampling(below.seenRegions[above.level]!, above)
         if (!nestedIn(above, below)) {
@@ -140,6 +143,8 @@ export function assignStackLevels(
 
   for (let i = 0; i < count; i++) {
     const group = groups[i]!
+    if (group.occluded)
+      continue
     const level = levels[group.level]!
     level.used = true
     level.variance = Math.max(level.variance, group.variance)

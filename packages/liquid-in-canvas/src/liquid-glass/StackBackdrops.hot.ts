@@ -106,17 +106,21 @@ export class StackBackdrops {
         stack.list.push(contentOrders[i]!, this.stacked.get(0), uniform, source.content.group)
       }
       stack.blur.plan(stack.target.group, cssWidth, cssHeight, variance, region, blurScale)
+      volumes.prepareMaskedLevel(level, cssWidth, cssHeight, simplified)
     }
   }
 
+  encodeLevel(encoder: GPUCommandEncoder, level: number): void {
+    if (!this.active[level])
+      return
+    const stack = this.levels[level]!
+    this.frame.encodePass(encoder, 'stack', stack.target.view, stack.target.width, stack.target.height, CLEAR_BLACK, stack.list)
+    stack.blur.encode(encoder)
+  }
+
   encode(encoder: GPUCommandEncoder): void {
-    for (let level = 1; level < MAX_STACK_LEVELS; level++) {
-      if (!this.active[level])
-        continue
-      const stack = this.levels[level]!
-      this.frame.encodePass(encoder, 'stack', stack.target.view, stack.target.width, stack.target.height, CLEAR_BLACK, stack.list)
-      stack.blur.encode(encoder)
-    }
+    for (let level = 1; level < MAX_STACK_LEVELS; level++)
+      this.encodeLevel(encoder, level)
   }
 
   dispose(): void {
