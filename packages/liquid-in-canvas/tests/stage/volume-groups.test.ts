@@ -3,9 +3,10 @@ import type { VolumeSurface } from '../../src/liquid-glass/fusion.hot'
 import { describe, expect, it } from 'vitest'
 import { HEADER_FLOATS } from '../../src/frame'
 import { DrawList } from '../../src/frame.hot'
+import { MASK_FLOATS } from '../../src/liquid-glass/content-shader'
 import { parseGlassOptions } from '../../src/liquid-glass/options'
 import { memberCornered } from '../../src/liquid-glass/volume-members.hot'
-import { VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from '../../src/liquid-glass/volume-shader'
+import { createMaskedBlitShader, VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from '../../src/liquid-glass/volume-shader'
 import { VolumeGroups, VolumePlanner, writeVolumeGroup } from '../../src/liquid-glass/VolumeGroups.hot'
 import { glassVolumeRenderOrder } from '../../src/render-order'
 import { createFakeGpu } from '../helpers/fake-gpu'
@@ -152,6 +153,143 @@ describe('三维玻璃组', () => {
     ])
     expect(plans[1]!.order).toBeGreaterThan(plans[0]!.order)
     expect(plans[1]!.order).toBeLessThan(glassVolumeRenderOrder(1, 0))
+    expect(plans[1]!.occluderCount).toBe(0)
+    expect(plans[1]!.occluded).toBe(false)
+  })
+
+  it('外层与更高顺序的同层玻璃融合并完全盖住嵌套玻璃时，跳过嵌套玻璃绘制与背景分级', () => {
+    const planner = new VolumePlanner()
+    const bar = {
+      ...surface(1, 40),
+      top: 40,
+      width: 240,
+      height: 56,
+      paintOrder: 0.1,
+    }
+    const tab = {
+      ...surface(2, 60, { 'data-glass-shadow-size': '6', 'data-glass-fusion': '0' }),
+      top: 46,
+      width: 76,
+      height: 44,
+      host: 1,
+      paintOrder: 0.2,
+    }
+    const header = {
+      ...surface(3, 10, { 'data-glass-radius': '20' }),
+      top: 10,
+      width: 360,
+      height: 116,
+      paintOrder: 0.8,
+    }
+    planner.build([bar, tab, header], 3, 1000, 600)
+    const plans = planner.plans.slice(0, planner.count)
+    const nested = plans.find(plan => plan.members[0]!.id === 2)!
+    expect(nested.occluded).toBe(true)
+    expect(nested.occluderCount).toBe(1)
+    expect(nested.occluders[0]).toBe(header)
+    expect(planner.levels.map(level => level.used)).toEqual([true, false, false])
+
+    const { frame, labels } = setup()
+    const drawn = frame([bar, tab, header])
+    expect(drawn).toHaveLength(1)
+    expect(labels()).toEqual(['volume:0:2'])
+  })
+
+  it('外层与更高顺序的同层玻璃融合并部分盖住嵌套玻璃时，嵌套玻璃按上层玻璃轮廓遮罩合成', () => {
+    const bar = {
+      ...surface(1, 40),
+      top: 60,
+      width: 240,
+      height: 56,
+      paintOrder: 0.1,
+    }
+    const tab = {
+      ...surface(2, 48, { 'data-glass-shadow-size': '6', 'data-glass-fusion': '0' }),
+      top: 66,
+      width: 76,
+      height: 44,
+      host: 1,
+      paintOrder: 0.2,
+    }
+    const header = {
+      ...surface(3, 12, { 'data-glass-radius': '24' }),
+      top: 18,
+      width: 360,
+      height: 64,
+      paintOrder: 0.8,
+    }
+    const planner = new VolumePlanner()
+    planner.build([bar, tab, header], 3, 1000, 600)
+    const nested = planner.plans.slice(0, planner.count).find(plan => plan.members[0]!.id === 2)!
+    expect(nested.occluded).toBe(false)
+    expect(nested.occluderCount).toBe(1)
+    expect(nested.occluders[0]).toBe(header)
+    expect(planner.levels.map(level => level.used)).toEqual([true, true, false])
+
+    const full = setup()
+    const drawn = full.frame([bar, tab, header])
+    expect(drawn).toHaveLength(2)
+    expect(full.labels()).toContain('volume:1:1')
+    expect(full.labels()).toContain('volume-masked:0:1')
+    expect(full.labels()).toContain('volume:0:2')
+
+    const low = setup()
+    const bandDrawn = low.frame([bar, tab, header], { ...SHADING, scale: 0.5 })
+    expect(bandDrawn.length).toBeGreaterThan(0)
+    expect(low.labels()).toContain('volume-masked:1:1')
+    expect(low.labels()).toContain('blit:screen:0')
+
+    const code = createMaskedBlitShader(1)
+    expect(code).toContain('mask_coverage(position, u.masks[0].mask) * u.masks[0].weight.x')
+    expect(code).toContain('textureSample(source, samp, uv) * visible')
+  })
+
+  it('更高顺序的同层玻璃仍在淡入或材质化时，按有效透明度遮罩嵌套玻璃而非直接隐藏', () => {
+    const bar = {
+      ...surface(1, 40),
+      top: 40,
+      width: 240,
+      height: 56,
+      paintOrder: 0.1,
+    }
+    const tab = {
+      ...surface(2, 60, { 'data-glass-shadow-size': '6', 'data-glass-fusion': '0' }),
+      top: 46,
+      width: 76,
+      height: 44,
+      host: 1,
+      paintOrder: 0.2,
+    }
+    const transparent = {
+      ...surface(3, 10, { 'data-glass-radius': '20' }),
+      top: 10,
+      width: 360,
+      height: 116,
+      paintOrder: 0.8,
+      materialize: 0,
+    }
+    const planner = new VolumePlanner()
+    planner.build([bar, tab, transparent], 3, 1000, 600)
+    const unmasked = planner.plans.slice(0, planner.count).find(plan => plan.members[0]!.id === 2)!
+    expect(unmasked.occluded).toBe(false)
+    expect(unmasked.occluderCount).toBe(0)
+
+    const entering = {
+      ...transparent,
+      opacity: 0.5,
+      materialize: 0.2,
+    }
+    planner.build([bar, tab, entering], 3, 1000, 600)
+    const partial = planner.plans.slice(0, planner.count).find(plan => plan.members[0]!.id === 2)!
+    expect(partial.occluded).toBe(false)
+    expect(partial.occluderCount).toBe(1)
+
+    const full = setup()
+    const drawn = full.frame([bar, tab, entering])
+    const maskedItem = drawn.find(item => String((item.pipeline as unknown as { label: string }).label) === 'volume-masked:0:1')!
+    expect(maskedItem).toBeDefined()
+    const weightOffset = maskedItem.uniform / 4 + HEADER_FLOATS + MASK_FLOATS
+    expect(full.gpu.frame.data[weightOffset]).toBeCloseTo(0.3)
   })
 
   it('uniform 按着色器的成员布局写入', () => {

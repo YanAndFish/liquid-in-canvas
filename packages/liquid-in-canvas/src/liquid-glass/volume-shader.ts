@@ -1,5 +1,6 @@
 import type { StageGpu } from '../gpu'
-import { BLEND_NORMAL, PipelineTable, shaderPrelude, SLOT_CANVAS, SLOT_TARGET, TARGET_FORMAT, wgslFloat } from '../gpu'
+import { BLEND_NORMAL, BLEND_PREMULTIPLIED, PipelineTable, shaderPrelude, SLOT_CANVAS, SLOT_TARGET, TARGET_FORMAT, wgslFloat } from '../gpu'
+import { MASK_FLOATS, MASK_SHADER } from './content-shader'
 import { CORNER_EASE, CORNER_REACH, CORNER_SQUARE } from './contour'
 import { BLUR_SIGMAS } from './gaussian'
 import { DISPERSION_SPREAD } from './optics-lut'
@@ -713,4 +714,36 @@ export function createFieldBakePipelines(gpu: StageGpu): PipelineTable {
     format: TARGET_FORMAT,
     formats: FIELD_FORMATS,
   }))
+}
+
+export const VOLUME_MASK_FLOATS = MASK_FLOATS + 4
+
+export function createMaskedBlitShader(occluders: number): string {
+  return /* wgsl */`${shaderPrelude(`
+  masks: array<VolumeMask, ${occluders}>,`, `${MASK_SHADER}
+struct VolumeMask {
+  mask: Mask,
+  weight: vec4f,
+}`)}
+@group(1) @binding(0) var source: texture_2d<f32>;
+
+@fragment
+fn masked(in: VertexOutput) -> @location(0) vec4f {
+  let uv = in.position.xy / u.screen.xy;
+  let position = uv * u.screen.zw;
+  var visible = 1.0;
+${each(occluders, i => `  visible *= 1.0 - mask_coverage(position, u.masks[${i}].mask) * u.masks[${i}].weight.x;`)}
+  return textureSample(source, samp, uv) * visible;
+}
+`
+}
+
+export function createMaskedBlitPipelines(gpu: StageGpu): PipelineTable[] {
+  return [SLOT_CANVAS, SLOT_TARGET].map(slot => new PipelineTable(gpu, `volume-masked:${slot}`, occluders => ({
+    code: createMaskedBlitShader(occluders),
+    entry: 'masked',
+    textures: 1,
+    format: gpu.formatOf(slot),
+    blend: BLEND_PREMULTIPLIED,
+  })))
 }
