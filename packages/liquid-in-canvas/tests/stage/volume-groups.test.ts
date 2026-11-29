@@ -3,6 +3,7 @@ import type { VolumeSurface } from '../../src/liquid-glass/fusion.hot'
 import { describe, expect, it } from 'vitest'
 import { HEADER_FLOATS } from '../../src/frame'
 import { DrawList } from '../../src/frame.hot'
+import { MASK_FLOATS } from '../../src/liquid-glass/content-shader'
 import { parseGlassOptions } from '../../src/liquid-glass/options'
 import { memberCornered } from '../../src/liquid-glass/volume-members.hot'
 import { createMaskedBlitShader, VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from '../../src/liquid-glass/volume-shader'
@@ -239,8 +240,56 @@ describe('三维玻璃组', () => {
     expect(low.labels()).toContain('blit:screen:0')
 
     const code = createMaskedBlitShader(1)
-    expect(code).toContain('mask_coverage(position, u.masks[0])')
-    expect(code).toContain('* (1.0 - coverage)')
+    expect(code).toContain('mask_coverage(position, u.masks[0].mask) * u.masks[0].weight.x')
+    expect(code).toContain('textureSample(source, samp, uv) * visible')
+  })
+
+  it('更高顺序的同层玻璃仍在淡入或材质化时，按有效透明度遮罩嵌套玻璃而非直接隐藏', () => {
+    const bar = {
+      ...surface(1, 40),
+      top: 40,
+      width: 240,
+      height: 56,
+      paintOrder: 0.1,
+    }
+    const tab = {
+      ...surface(2, 60, { 'data-glass-shadow-size': '6', 'data-glass-fusion': '0' }),
+      top: 46,
+      width: 76,
+      height: 44,
+      host: 1,
+      paintOrder: 0.2,
+    }
+    const transparent = {
+      ...surface(3, 10, { 'data-glass-radius': '20' }),
+      top: 10,
+      width: 360,
+      height: 116,
+      paintOrder: 0.8,
+      materialize: 0,
+    }
+    const planner = new VolumePlanner()
+    planner.build([bar, tab, transparent], 3, 1000, 600)
+    const unmasked = planner.plans.slice(0, planner.count).find(plan => plan.members[0]!.id === 2)!
+    expect(unmasked.occluded).toBe(false)
+    expect(unmasked.occluderCount).toBe(0)
+
+    const entering = {
+      ...transparent,
+      opacity: 0.5,
+      materialize: 0.2,
+    }
+    planner.build([bar, tab, entering], 3, 1000, 600)
+    const partial = planner.plans.slice(0, planner.count).find(plan => plan.members[0]!.id === 2)!
+    expect(partial.occluded).toBe(false)
+    expect(partial.occluderCount).toBe(1)
+
+    const full = setup()
+    const drawn = full.frame([bar, tab, entering])
+    const maskedItem = drawn.find(item => String((item.pipeline as unknown as { label: string }).label) === 'volume-masked:0:1')!
+    expect(maskedItem).toBeDefined()
+    const weightOffset = maskedItem.uniform / 4 + HEADER_FLOATS + MASK_FLOATS
+    expect(full.gpu.frame.data[weightOffset]).toBeCloseTo(0.3)
   })
 
   it('uniform 按着色器的成员布局写入', () => {

@@ -22,7 +22,7 @@ import { profileBevelHeight, profileBevelWidth, profileHalfDepth } from './profi
 import { assignStackLevels, MAX_STACK_LEVELS, stackMargin } from './stack.hot'
 import { HYBRID_CLIP_PAD, hybridLateral } from './volume-hybrid-shader'
 import { memberCornered, writeFusionProximity } from './volume-members.hot'
-import { bindVolumeTextures, createFieldBakePipelines, createMaskedBlitPipelines, createVolumePipelines, VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from './volume-shader'
+import { bindVolumeTextures, createFieldBakePipelines, createMaskedBlitPipelines, createVolumePipelines, VOLUME_GROUP_FLOATS, VOLUME_MASK_FLOATS, VOLUME_MEMBER_FLOATS } from './volume-shader'
 
 export interface VolumeShading {
   scale: number
@@ -129,6 +129,10 @@ function materialized(surface: VolumeSurface): number {
 
 function settled(surface: VolumeSurface): number {
   return Math.min(1, materialized(surface))
+}
+
+function volumeAlpha(surface: VolumeSurface): number {
+  return Math.min(1, Math.max(0, surface.opacity * Math.min(1, materialized(surface) * 3)))
 }
 
 export function volumeHalfDepth(surface: VolumeSurface): number {
@@ -284,10 +288,11 @@ export class VolumePlanner {
         const member = other.members[j]!
         if (member.id === host || member.taper || member.paintOrder <= plan.paintOrder)
           continue
-        if (!coversBounds(bounds, member))
+        const alpha = volumeAlpha(member)
+        if (alpha <= 0.001 || !coversBounds(bounds, member))
           continue
         plan.occluders[plan.occluderCount++] = member
-        if (fullyCovered(visLeft, visTop, visRight, visBottom, member))
+        if (alpha >= 0.999 && fullyCovered(visLeft, visTop, visRight, visBottom, member))
           plan.occluded = true
       }
     }
@@ -359,7 +364,7 @@ export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGr
     data[offset + 20] = tint[0] * brightness * tintAlpha
     data[offset + 21] = tint[1] * brightness * tintAlpha
     data[offset + 22] = tint[2] * brightness * tintAlpha
-    data[offset + 23] = member.opacity * Math.min(1, materialized(member) * 3)
+    data[offset + 23] = volumeAlpha(member)
     data[offset + 24] = profileBevelWidth(halfDepth, options.bevelWidth)
     data[offset + 25] = profileBevelHeight(halfDepth, options.bevelHeight)
     data[offset + 26] = options.bevelCurve
@@ -704,7 +709,7 @@ export class VolumeGroups {
   ): void {
     const count = plan.occluderCount
     const start = this.frame.rect(
-      HEADER_FLOATS + count * MASK_FLOATS,
+      HEADER_FLOATS + count * VOLUME_MASK_FLOATS,
       left,
       top,
       right,
@@ -717,8 +722,10 @@ export class VolumeGroups {
     let offset = start + HEADER_FLOATS
     const data = this.frame.data
     for (let i = 0; i < count; i++) {
-      writeContentMask(data, offset, plan.occluders[i]!)
-      offset += MASK_FLOATS
+      const occluder = plan.occluders[i]!
+      writeContentMask(data, offset, occluder)
+      data[offset + MASK_FLOATS] = volumeAlpha(occluder)
+      offset += VOLUME_MASK_FLOATS
     }
     list.push(plan.order, this.maskedBlit[slot]!.get(count), start * 4, this.masked[plan.level]!.target.group)
   }
