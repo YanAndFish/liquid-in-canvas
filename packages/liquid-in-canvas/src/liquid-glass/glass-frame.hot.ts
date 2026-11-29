@@ -154,7 +154,10 @@ export class GlassFrame {
     cssWidth: 1,
     cssHeight: 1,
     split: Infinity,
+    simplified: false,
   }
+
+  private blurScale = 1
 
   private readonly matrix: DOMMatrix
   private readonly geometry: ElementGeometryOptions
@@ -191,9 +194,11 @@ export class GlassFrame {
     this.volumes.setFieldCache(enabled)
   }
 
-  setShading(scale: number, split: number): void {
+  setShading(scale: number, split: number, simplified = false, blurScale = 1): void {
     this.shading.scale = scale
     this.shading.split = split
+    this.shading.simplified = simplified
+    this.blurScale = blurScale
   }
 
   sync(changed: readonly Element[], list: DrawList): boolean {
@@ -253,7 +258,7 @@ export class GlassFrame {
     const composed = this.backdrop.plan(page, this.occluded, occludedCount, viewWidth, viewHeight)
     const blur = this.blurs[0]!
     if (visibleCount > 0)
-      blur.plan(composed.group, viewWidth, viewHeight, maxBlur * maxBlur + REFLECTION_VARIANCE)
+      blur.plan(composed.group, viewWidth, viewHeight, maxBlur * maxBlur + REFLECTION_VARIANCE, null, this.blurScale)
     else
       blur.plan(composed.group, 0, 0, 0)
     const shading = this.shading
@@ -263,7 +268,7 @@ export class GlassFrame {
     shading.cssHeight = viewHeight
     volumes.setSource(0, composed.view)
     volumes.beginMasked(shading)
-    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight)
+    this.stack.plan(volumes, composed, this.visible, this.plans, this.contentOrders, visibleCount, viewWidth, viewHeight, this.blurScale, shading.simplified === true)
     volumes.draw(shading, list)
     if (volumes.settling)
       host.invalidate()

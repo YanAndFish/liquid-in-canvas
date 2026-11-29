@@ -184,26 +184,28 @@ describe('折射场缓存的着色器', () => {
     expect(FIELD_TARGETS).toBe(3)
     expect(code.match(/@location\(\d\) \w+: vec4f/g)).toHaveLength(FIELD_TARGETS)
     const body = code.slice(code.indexOf('fn bake('))
-    expect(body).toContain('glass_paths(entry.xyz')
+    expect(body).toContain('glass_paths_body(entry.xyz')
     expect(body).not.toContain('sample_blur')
     expect(body).not.toContain('glass_shade')
-    expect(body).toContain('if (!on_slab && !alone)')
+    expect(body).toContain('if (!on_slab)')
+    expect(body).toContain('if (!alone)')
     expect(createHybridVolumeShader(2)).toContain('if (on_slab)')
   })
 
-  it('读缓存的混合着色器多绑定三张折射场，没有光路的纹素仍然逐步求交', () => {
+  it('读缓存的混合着色器多绑定三张折射场，剥离死分支求交代码以降低寄存器压力', () => {
     const cached = createHybridVolumeShader(3, true)
     for (let i = 0; i < FIELD_TARGETS; i++)
       expect(cached).toContain(`@group(1) @binding(${VOLUME_TEXTURES + 1 + i}) var field${i}`)
     const body = cached.slice(cached.indexOf('fn volume('))
     expect(body).toContain('textureLoad(field2, texel, 0)')
     expect(body).toContain('glass_shade(screen_uv, glass_material(vec3f(xy, stored.w)), paths)')
-    expect(body).toContain('shaded = glass_trace(xy, screen_uv);')
     expect(body).toContain('glass_lookup(glass_field(xy), xy, screen_uv)')
+    expect(cached).not.toContain('fn glass_exit(')
     expect(cached).toContain('fn glass_field(')
     const plain = createHybridVolumeShader(3)
     expect(plain).not.toContain('field0')
     expect(plain).not.toContain('fn glass_field(')
+    expect(plain).toContain('fn glass_exit(')
   })
 
   it('三种体积着色器的 uniform 都带折射场字段，逐步求交拆成光路与着色两步', () => {
@@ -642,8 +644,8 @@ describe('折射场缓存', () => {
     expect(encode()).toHaveLength(0)
   })
 
-  it('超过纹素上限的组不缓存：静止后绑定空缓存，每帧逐步求交', () => {
-    const { run, frame, encode, fieldTextures, bindGroups } = setup()
+  it('超过纹素上限的组不缓存：静止后直接使用混合管线逐帧求交', () => {
+    const { run, frame, encode, fieldTextures } = setup()
     const wide = (id: number, top: number): VolumeSurface => ({
       ...surface(id, 0, top),
       width: 4000,
@@ -655,12 +657,10 @@ describe('折射场缓存', () => {
     ]
     const shading = { ...SHADING, cssWidth: 4000, pixelWidth: 8000 }
     const items = run(SETTLE_FRAMES, huge, shading)
-    expect(items.map(item => item.label)).toEqual(['volume-field:0:2'])
+    expect(items.map(item => item.label)).toEqual(['volume-hybrid:0:2'])
     expect(fieldTextures()).toHaveLength(0)
-    expect(fieldTextures(true)).toHaveLength(FIELD_TARGETS)
-    expect(bindGroups.mock.calls.at(-1)![0].entries).toHaveLength(VOLUME_TEXTURES + 1 + FIELD_TARGETS)
     expect(encode()).toHaveLength(0)
-    expect(frame(huge, shading).map(item => item.label)).toEqual(['volume-field:0:2'])
+    expect(frame(huge, shading).map(item => item.label)).toEqual(['volume-hybrid:0:2'])
   })
 
   it('纹素总数超过上限时释放最久没有出现的组', () => {

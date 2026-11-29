@@ -39,7 +39,7 @@ export class BackdropBlur {
     this.views = blurViews(this.levels)
   }
 
-  plan(source: GPUBindGroup, width: number, height: number, maxVariance: number, region: CoverRect | null = null): void {
+  plan(source: GPUBindGroup, width: number, height: number, maxVariance: number, region: CoverRect | null = null, scale = 1): void {
     this.passCount = 0
     if (this.disposed || width < 1 || height < 1)
       return
@@ -49,11 +49,17 @@ export class BackdropBlur {
     let remaining = region
       ? blurReach(maxVariance)
       : 0
+    const resolution = scale > 0 && scale < 1
+      ? scale
+      : 1
+    const maxDownsample = resolution < 1
+      ? 24
+      : 16
     for (let i = 0; i < this.levels.length; i++) {
       const level = this.levels[i]!
       if (previousSigma * previousSigma >= maxVariance)
         break
-      const downsample = Math.min(level.sigma, 16)
+      const downsample = Math.min(level.sigma / resolution, maxDownsample)
       const targetWidth = Math.max(1, Math.ceil(width / downsample))
       const targetHeight = Math.max(1, Math.ceil(height / downsample))
       const resized = level.horizontal.resize(targetWidth, targetHeight)

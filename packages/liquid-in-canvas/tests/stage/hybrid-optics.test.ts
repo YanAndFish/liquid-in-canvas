@@ -76,7 +76,7 @@ describe('混合光路', () => {
     const code = createHybridVolumeShader(3)
     expect(code).toContain(`@group(1) @binding(${VOLUME_TEXTURES}) var lut`)
     expect(code).toContain('glass_lookup(field, xy, screen_uv)')
-    expect(code).toContain('glass_trace(xy, screen_uv)')
+    expect(code).toContain('glass_trace_body(xy, screen_uv, b)')
     expect(code).toContain('members: array<Member, 3>')
     expect(code).toContain('u.members[2]')
     expect(code).not.toContain('u.members[3]')

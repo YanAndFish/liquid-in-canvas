@@ -1,7 +1,7 @@
 import type { StageGpu } from '../gpu'
 import { DrawList } from '../frame.hot'
 import { PipelineTable, RenderTarget, shaderPrelude, SLOT_TARGET, wgslFloat } from '../gpu'
-import { BLUR_SIGMAS, gaussianKernel } from './gaussian'
+import { BLUR_SIGMAS, gaussianLinearKernel } from './gaussian'
 
 export interface BlurLevel {
   sigma: number
@@ -22,7 +22,7 @@ const BLUR_SHADER = /* wgsl */`${shaderPrelude(`
 fn blur(in: VertexOutput) -> @location(0) vec4f {
   let uv = in.position.xy / u.screen.xy;
   var sum = vec3f(0.0);
-${gaussianKernel().map(tap => `  sum += textureSample(source, samp, uv + u.step.xy * ${wgslFloat(tap.offset)}).rgb * ${wgslFloat(tap.weight)};`).join('\n')}
+${gaussianLinearKernel().map(tap => `  sum += textureSample(source, samp, uv + u.step.xy * ${wgslFloat(tap.offset)}).rgb * ${wgslFloat(tap.weight)};`).join('\n')}
   return vec4f(sum, 1.0);
 }
 `

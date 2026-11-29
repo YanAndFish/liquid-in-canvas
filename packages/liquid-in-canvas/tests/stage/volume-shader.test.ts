@@ -39,17 +39,18 @@ describe('体积着色器', () => {
     expect(fused.match(/glass_outline\(/g)).toHaveLength(3)
   })
 
-  it('斜着走的出射光线按方向缩小步长，竖直的入射光线与到达表面的判断仍用原值', () => {
+  it('斜着走的出射光线按方向缩小步长，竖直的入射光线复用平面距离场且到达表面判断仍用原值', () => {
     const code = createVolumeShader(2)
     expect(code).toContain('return vec2f(d, d / (abs(direction.z) + b.lipschitz * length(direction.xy)));')
-    const entry = /fn glass_entry\(xy: vec2f\) -> vec4f \{([\s\S]*?)\n\}/.exec(code)?.[1] ?? ''
-    expect(entry).toContain('let d = glass_distance(p);')
+    const entry = /fn glass_entry_body\([^)]*\) -> vec4f \{([\s\S]*?)\n\}/.exec(code)?.[1] ?? ''
+    expect(entry).toContain('let d = max(glass_section(b.planar, p.z - b.middle, b), b.clip);')
     expect(entry).toContain('max(d * 0.85, 0.025)')
+    expect(entry).not.toContain('glass_body(')
     const exit = /fn glass_exit\([^)]*\) -> vec4f \{([\s\S]*?)\n\}/.exec(code)?.[1] ?? ''
-    expect(exit).toContain('let d = glass_march(p, direction);')
-    expect(exit).toContain('if (d.x > -0.025)')
-    expect(exit).toContain('max(-d.y * 0.85, 0.035)')
-    expect(code).toMatch(/fn glass_normal[\s\S]*?glass_distance\(p \+ vec3f\(e, 0\.0, 0\.0\)\)/)
+    expect(exit).toContain('let b = glass_body(p.xy);')
+    expect(exit).toContain('if (d > -0.025)')
+    expect(exit).toContain('max(-safe * 0.85, 0.035)')
+    expect(code).toMatch(/fn glass_normal_at[\s\S]*?glass_distance\(p \+ vec3f\(e, 0\.0, 0\.0\)\)/)
   })
 
   it('成员按顶面从低到高排序，顶面一样高时下标小的在前', () => {
@@ -94,7 +95,18 @@ describe('体积着色器', () => {
     expect(profile).toContain('let valid_all = min(validity.x, min(validity.y, validity.z));')
     expect(raymarch).toContain('glass_finish(screen_uv, normal, refracted, material.optics.x, material.optics.w, u.params.z)')
     expect(profile).toContain('glass_finish(screen_uv, normal, refracted, field.optics.x, field.optics.w, u.params.z)')
-    const paths = /fn glass_paths\([^)]*\) -> Paths \{([\s\S]*?)\n\}/.exec(raymarch)?.[1] ?? ''
+    const paths = /fn glass_paths_body\([^)]*\) -> Paths \{([\s\S]*?)\n\}/.exec(raymarch)?.[1] ?? ''
     expect(paths.match(/glass_exit\(/g)).toHaveLength(1)
+  })
+
+  it('平顶与外部像素跳过冗余投影，简化模式由 u.shadow.z 控制', () => {
+    const profile = createProfileVolumeShader(1)
+    expect(profile).toContain('fn glass_slab_lookup(')
+    expect(profile).toContain('if (!has_glass)')
+    expect(profile).toContain('if (u.shadow.z > 0.5)')
+    const hybrid = createHybridVolumeShader(2)
+    expect(hybrid).toContain('fn glass_shadow_distance(')
+    expect(hybrid).toContain('if (!has_glass)')
+    expect(hybrid).toContain('if (u.shadow.z > 0.5)')
   })
 })

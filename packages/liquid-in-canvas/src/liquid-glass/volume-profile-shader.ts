@@ -1,6 +1,6 @@
 import { wgslFloat } from '../gpu'
 import { LUT_ROWS_PER_PROFILE, LUT_SAMPLES, MAX_TRAVEL } from './optics-lut'
-import { clipCoverage, each, fuseDominance, fuseOutlines, gradientArray, VOLUME_TEXTURES, volumeCommon } from './volume-shader'
+import { clipCoverage, each, fuseDominance, fuseOutlines, gradientArray, REFLECTION_VARIANCE, VOLUME_TEXTURES, volumeCommon } from './volume-shader'
 
 export function profileOptics(): string {
   return /* wgsl */`
@@ -35,7 +35,35 @@ fn lut_at(field: Field, texel_row: f32) -> vec4f {
   return textureSampleLevel(lut, samp, vec2f(x, (field.row * ${wgslFloat(LUT_ROWS_PER_PROFILE)} + texel_row + 0.5) / size.y), 0.0);
 }
 
+fn glass_slab_lookup(field: Field, xy: vec2f, screen_uv: vec2f) -> vec4f {
+  let viewport = u.screen.zw;
+  let here = clamp(screen_uv, u.valid.xy, u.valid.zw);
+  let color = field.colored.rgb / max(field.optics.z, 0.0001);
+  if (u.shadow.z > 0.5) {
+    let through = clamp((xy + field.lens) / viewport, u.valid.xy, u.valid.zw);
+    let transmitted = glass_tone(sample_blur(through, field.optics.x), field.tone);
+    return vec4f(mix(transmitted, color, field.optics.z), field.colored.a);
+  }
+  var raw_transmitted: vec3f;
+  var environment: vec3f;
+  if (field.lens.x == 0.0 && field.lens.y == 0.0) {
+    let pair = sample_blur_pair(here, field.optics.x, field.optics.x + ${wgslFloat(REFLECTION_VARIANCE)});
+    raw_transmitted = pair.a;
+    environment = pair.b;
+  } else {
+    let through = clamp((xy + field.lens) / viewport, u.valid.xy, u.valid.zw);
+    raw_transmitted = sample_blur(through, field.optics.x);
+    environment = sample_blur(here, field.optics.x + ${wgslFloat(REFLECTION_VARIANCE)});
+  }
+  let transmitted = glass_tone(raw_transmitted, field.tone);
+  let reflected = mix(mix(transmitted, color, field.optics.z), environment, clamp(field.optics.w * 0.034, 0.0, 0.38));
+  return vec4f(reflected, field.colored.a);
+}
+
 fn glass_lookup(field: Field, xy: vec2f, screen_uv: vec2f) -> vec4f {
+  if (field.distance + field.bevel < -0.5 && dot(field.top_slope, field.top_slope) + dot(field.bottom_slope, field.bottom_slope) == 0.0) {
+    return glass_slab_lookup(field, xy, screen_uv);
+  }
   let viewport = u.screen.zw;
   let shift = lut_at(field, 0.0);
   let slope = lut_at(field, 1.0);
@@ -50,10 +78,16 @@ fn glass_lookup(field: Field, xy: vec2f, screen_uv: vec2f) -> vec4f {
   let top_tilt = 0.5 * (field.top_slope + field.bottom_slope) + c * half_slope;
   let prism = top_tilt * ((1.0 - 1.0 / field.ior) * 2.0 * c * field.half_depth) + half_slope * (2.0 * (field.ior - 1.0) * c * field.elevation);
   let shifted = xy + field.lens + clamp(prism, vec2f(-${wgslFloat(MAX_TRAVEL)}), vec2f(${wgslFloat(MAX_TRAVEL)}));
-  let red_uv = clamp((shifted + field.gradient * offsets.x) / viewport, u.valid.xy, u.valid.zw);
   let green_uv = clamp((shifted + field.gradient * offsets.y) / viewport, u.valid.xy, u.valid.zw);
-  let blue_uv = clamp((shifted + field.gradient * offsets.z) / viewport, u.valid.xy, u.valid.zw);
-  let transmitted = glass_tone(sample_blur_rgb(red_uv, green_uv, blue_uv, field.optics.x), field.tone);
+  var sampled: vec3f;
+  if (u.shadow.z > 0.5) {
+    sampled = sample_blur(green_uv, field.optics.x);
+  } else {
+    let red_uv = clamp((shifted + field.gradient * offsets.x) / viewport, u.valid.xy, u.valid.zw);
+    let blue_uv = clamp((shifted + field.gradient * offsets.z) / viewport, u.valid.xy, u.valid.zw);
+    sampled = sample_blur_rgb(red_uv, green_uv, blue_uv, field.optics.x);
+  }
+  let transmitted = glass_tone(sampled, field.tone);
   let normal = normalize(vec3f(field.gradient * shift.w * field.stretch - top_tilt * slope.w, slope.w));
   let tinted = mix(transmitted, material_color, field.optics.z);
   let valid_all = min(validity.x, min(validity.y, validity.z));
@@ -80,6 +114,9 @@ ${each(count, i => `  let c${i} = glass_contour_wide(xy, u.members[${i}]);
 ${gradientArray(count, 'c')}
 ${fuseOutlines(count, `    f.gradient = ${firstGradient};`, `    f.gradient = mix(grads[index], f.gradient, h);`)}
   f.distance = distance;
+  if (distance >= 0.02) {
+    return f;
+  }
   f.stretch = min(length(f.gradient), 1.0);
   f.gradient = normalize(f.gradient + vec2f(0.0, 0.00001));
 ${fuseDominance(count, `      f.top_slope = vec2f(0.0);
@@ -127,18 +164,27 @@ fn volume(in: VertexOutput) -> @location(0) vec4f {
   let screen_uv = in.position.xy / u.screen.xy;
   let xy = screen_uv * viewport;
   let field = glass_field(xy);
-  let shadow_distance = glass_projection(xy - vec2f(0.0, 4.0));
-  var shadow_alpha = exp(max(shadow_distance, 0.0) / max(u.shadow.y, 1.0) * -4.0) * u.shadow.x;
-  if (field.distance > 0.0 && shadow_alpha > 0.002) {
-    shadow_alpha *= shadow_strength(screen_uv, u.members[0].appearance.x);
-  }
-  var result = vec4f(0.0, 0.0, 0.0, shadow_alpha);
-  let coverage = 1.0 - smoothstep(-0.7, 0.3, field.distance);
+  var result = vec4f(0.0);
+  var has_glass = false;
   if (field.distance < 0.02) {
     let looked = glass_lookup(field, xy, screen_uv);
     if (looked.a >= 0.0) {
+      let coverage = 1.0 - smoothstep(-0.7, 0.3, field.distance);
       result = vec4f(looked.rgb, looked.a * coverage);
+      has_glass = true;
     }
+  }
+  if (!has_glass) {
+    let shadow_distance = glass_projection(xy - vec2f(0.0, 4.0));
+    var shadow_alpha = exp(max(shadow_distance, 0.0) / max(u.shadow.y, 1.0) * -4.0) * u.shadow.x;
+    if (field.distance > 0.0 && shadow_alpha > 0.002) {
+      if (u.shadow.z > 0.5) {
+        shadow_alpha *= 0.7;
+      } else {
+        shadow_alpha *= shadow_strength(screen_uv, u.members[0].appearance.x);
+      }
+    }
+    result = vec4f(0.0, 0.0, 0.0, shadow_alpha);
   }
 ${clipCoverage(count)}
   return vec4f(result.rgb, result.a * clip_coverage);

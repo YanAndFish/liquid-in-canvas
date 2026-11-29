@@ -22,7 +22,7 @@ export class StageFrame {
     this.view = { format: gpu.canvasFormat }
   }
 
-  draw(root: HTMLElement, page: ElementTexture, shadingScale: number, event: Event | undefined): void {
+  draw(root: HTMLElement, page: ElementTexture, shadingScale: number, event: Event | undefined, simplified = false, blurScale = 1): void {
     const gpu = this.gpu
     const frame = gpu.frame
     const list = this.list
@@ -37,7 +37,7 @@ export class StageFrame {
     const glass = this.glass
     let hasGlass = false
     if (glass) {
-      glass.setShading(shadingScale, overlay ? overlay.renderOrder : Infinity)
+      glass.setShading(shadingScale, overlay ? overlay.renderOrder : Infinity, simplified, blurScale)
       hasGlass = glass.sync(event, list)
     }
     const encoder = frame.beginEncoding()

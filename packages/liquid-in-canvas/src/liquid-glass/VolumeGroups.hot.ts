@@ -31,6 +31,7 @@ export interface VolumeShading {
   cssWidth: number
   cssHeight: number
   split: number
+  simplified?: boolean
 }
 
 export interface VolumeGroupPlan extends StackGroup {
@@ -305,7 +306,7 @@ export class VolumePlanner {
   }
 }
 
-export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGroupPlan, profiles: ProfileTable | null = null): boolean {
+export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGroupPlan, profiles: ProfileTable | null = null, simplified = false): boolean {
   const brightness = srgbToLinear(plan.members[0]!.brightness)
   data[start] = plan.ceiling
   data[start + 1] = plan.reach
@@ -313,6 +314,7 @@ export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGr
   data[start + 3] = plan.apart
   data[start + 4] = plan.shadowAlpha
   data[start + 5] = plan.shadowSize
+  data[start + 6] = simplified ? 1 : 0
   const valid = plan.valid
   data[start + 8] = valid.left
   data[start + 9] = valid.top
@@ -418,6 +420,7 @@ export class VolumeGroups {
   private maskHeight = 0
   private maskCssWidth = 0
   private maskCssHeight = 0
+  private maskSimplified = false
   private readonly onReady: (() => void) | undefined
   private readonly textures = new WeakMap<GPUTextureView, VolumeTextures>()
   private readonly profileTextures = new WeakMap<GPUTextureView, VolumeTextures>()
@@ -478,6 +481,7 @@ export class VolumeGroups {
     this.fields?.begin(now)
     this.maskWidth = 0
     this.maskHeight = 0
+    this.maskSimplified = false
     for (let level = 0; level < MAX_STACK_LEVELS; level++)
       this.masked[level]!.list.reset()
     this.planner.build(surfaces, count, cssWidth, cssHeight)
@@ -490,6 +494,7 @@ export class VolumeGroups {
   beginMasked(shading: VolumeShading): void {
     this.maskCssWidth = shading.cssWidth
     this.maskCssHeight = shading.cssHeight
+    this.maskSimplified = shading.simplified === true
     this.maskWidth = shading.scale >= 1
       ? shading.pixelWidth
       : Math.max(1, Math.ceil(shading.pixelWidth * shading.scale))
@@ -499,7 +504,7 @@ export class VolumeGroups {
     this.prepareMaskedLevel(0)
   }
 
-  prepareMaskedLevel(level: number, fallbackCssWidth = 0, fallbackCssHeight = 0): void {
+  prepareMaskedLevel(level: number, fallbackCssWidth = 0, fallbackCssHeight = 0, fallbackSimplified = false): void {
     const slot = this.masked[level]!
     slot.list.reset()
     const planner = this.planner
@@ -519,13 +524,16 @@ export class VolumeGroups {
       : Math.max(1, Math.ceil(cssHeight))
     if (cssWidth < 1 || cssHeight < 1)
       return
+    const simplified = this.maskWidth > 0
+      ? this.maskSimplified
+      : fallbackSimplified
     for (let i = 0; i < planner.count; i++) {
       const plan = planner.plans[i]!
       if (plan.level !== level || plan.occluded || plan.occluderCount === 0)
         continue
       slot.target.resize(width, height)
       const bounds = plan.bounds
-      this.push(slot.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, cssWidth, cssHeight, width, height, true)
+      this.push(slot.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, cssWidth, cssHeight, width, height, true, simplified)
     }
   }
 
@@ -554,7 +562,7 @@ export class VolumeGroups {
         if (plan.occluderCount > 0)
           this.pushMasked(canvas, SLOT_CANVAS, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight)
         else
-          this.push(canvas, SLOT_CANVAS, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true)
+          this.push(canvas, SLOT_CANVAS, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true, shading.simplified === true)
       }
       return
     }
@@ -592,7 +600,7 @@ export class VolumeGroups {
           if (plan.occluderCount > 0)
             this.pushMasked(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height)
           else
-            this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true)
+            this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true, shading.simplified === true)
         }
       }
       const cover = band.cover
@@ -615,7 +623,7 @@ export class VolumeGroups {
     }
   }
 
-  drawInto(list: DrawList, plan: VolumeGroupPlan, limit: CoverRect, cssWidth: number, cssHeight: number, targetWidth: number, targetHeight: number): void {
+  drawInto(list: DrawList, plan: VolumeGroupPlan, limit: CoverRect, cssWidth: number, cssHeight: number, targetWidth: number, targetHeight: number, simplified = false): void {
     if (plan.occluded)
       return
     const bounds = plan.bounds
@@ -628,7 +636,7 @@ export class VolumeGroups {
     if (plan.occluderCount > 0)
       this.pushMasked(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight)
     else
-      this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false)
+      this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, simplified)
   }
 
   encodeFields(encoder: GPUCommandEncoder): void {
@@ -743,6 +751,7 @@ export class VolumeGroups {
     targetWidth: number,
     targetHeight: number,
     primary: boolean,
+    simplified: boolean,
   ): void {
     const start = this.frame.rect(
       HEADER_FLOATS + VOLUME_GROUP_FLOATS + plan.count * VOLUME_MEMBER_FLOATS,
@@ -759,7 +768,7 @@ export class VolumeGroups {
       ? null
       : this.profiles
     const group = start + HEADER_FLOATS
-    const traced = writeVolumeGroup(this.frame.data, group, plan, profiles) || plan.count > 1
+    const traced = writeVolumeGroup(this.frame.data, group, plan, profiles, simplified) || plan.count > 1
     let pipelines = this.table(traced)
     let textures: GPUBindGroup | null = null
     const fields = this.fields
@@ -770,13 +779,18 @@ export class VolumeGroups {
           if (primary && fields.prepare(entry, this.frame.data, group, plan.count, profiles, targetWidth / cssWidth))
             this.bake(fields, entry, plan, start, targetWidth, targetHeight, cssWidth, cssHeight)
           if (entry.live || entry.fade > 0) {
-            const data = this.frame.data
-            data[group + 12] = Math.round((entry.anchorX + entry.originX) * entry.ratio)
-            data[group + 13] = Math.round((entry.anchorY + entry.originY) * entry.ratio)
-            data[group + 14] = entry.ratio * cssWidth / targetWidth
-            data[group + 15] = entry.fade
-            pipelines = this.fieldPipelines
-            textures = this.fieldGroup(fields, entry, plan.level)
+            if (entry.textures !== null) {
+              const data = this.frame.data
+              data[group + 12] = Math.round((entry.anchorX + entry.originX) * entry.ratio)
+              data[group + 13] = Math.round((entry.anchorY + entry.originY) * entry.ratio)
+              data[group + 14] = entry.ratio * cssWidth / targetWidth
+              data[group + 15] = entry.fade
+              pipelines = this.fieldPipelines
+              textures = this.fieldGroup(fields, entry, plan.level)
+            }
+            else {
+              pipelines = this.hybridPipelines
+            }
           }
           else {
             pipelines = this.profilePipelines

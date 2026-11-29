@@ -177,6 +177,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private stopDefaults: (() => void) | null = null
   private frame: GlassFrame | null = null
   private shadingScale = 1
+  private simplified = false
+  private blurScale = 1
   private optics: GlassOptics
   private fieldCache: boolean
   private shadingSplit = Infinity
@@ -203,7 +205,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
     this.started = true
     this.frame = new GlassFrame(this.canvas, this.root, this.gpu, this)
-    this.frame.setShading(this.shadingScale, this.shadingSplit)
+    this.frame.setShading(this.shadingScale, this.shadingSplit, this.simplified, this.blurScale)
     this.frame.setFieldCache(this.fieldCache)
     this.frame.setOptics(this.optics)
     this.frame.warm(WARM_VOLUME_COUNTS, WARM_OCCLUDER_COUNTS)
@@ -284,10 +286,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
     this.frame?.setFieldCache(enabled)
   }
 
-  setShading(scale: number, split: number): void {
+  setShading(scale: number, split: number, simplified = false, blurScale = 1): void {
     this.shadingScale = scale
     this.shadingSplit = split
-    this.frame?.setShading(scale, split)
+    this.simplified = simplified
+    this.blurScale = blurScale
+    this.frame?.setShading(scale, split, simplified, blurScale)
   }
 
   invalidateSizes(): void {

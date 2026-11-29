@@ -42,6 +42,16 @@ export interface StageMetrics {
   glassDpr: number
   /** 实际使用的光路。配置为 `hybrid` 或 `raymarch` 时，自适应降级的第一级会临时改用 `profile`。 */
   optics: GlassOptics
+  /**
+   * 自适应降级是否临时关闭了色散、平顶环境反射与阴影亮度采样等低感知细节。
+   * @since 0.8.0
+   */
+  simplified?: boolean
+  /**
+   * 背景模糊金字塔的分辨率系数（1 为全分辨率，自适应降级时可降至 0.5），不影响轮廓、高光与文字清晰度。
+   * @since 0.8.0
+   */
+  blurScale?: number
 }
 
 /**
