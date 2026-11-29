@@ -116,6 +116,8 @@ export class CanvasStage {
       ...metrics,
       glassDpr: this.glassPixelRatio(metrics.dpr),
       optics: this.effectiveOptics(),
+      simplified: this.adaptive.simplified,
+      blurScale: this.adaptive.blurScale,
     }
   }
 
@@ -300,7 +302,7 @@ export class CanvasStage {
 
     try {
       const dpr = this.metrics?.dpr ?? 1
-      frame.draw(root, page, this.glassPixelRatio(dpr) / dpr, event)
+      frame.draw(root, page, this.glassPixelRatio(dpr) / dpr, event, this.adaptive.simplified, this.adaptive.blurScale)
     }
     catch (cause) {
       this.fail(cause)
@@ -383,6 +385,8 @@ export class CanvasStage {
       targetDpr: base,
       glassDpr: this.glassPixelRatio(dpr),
       optics: this.effectiveOptics(),
+      simplified: this.adaptive.simplified,
+      blurScale: this.adaptive.blurScale,
     }
   }
 

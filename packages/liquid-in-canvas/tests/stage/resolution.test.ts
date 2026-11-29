@@ -38,15 +38,22 @@ interface Load {
   glass?: number
   fixed?: number
   optics?: number
+  effects?: number
+  blur?: number
 }
 
 function intervalOf(adaptive: AdaptiveScale, load: Load): number {
   const optics = adaptive.relaxed
     ? 1
     : load.optics ?? 1
+  const effects = adaptive.simplified
+    ? 1
+    : load.effects ?? 1
+  const blur = (load.blur ?? 0) * adaptive.blurScale ** 2
   const cost = (load.fixed ?? 0)
     + (load.canvas ?? 0) * adaptive.canvasScale ** 2
-    + (load.glass ?? 0) * optics * adaptive.scale ** 2
+    + blur
+    + (load.glass ?? 0) * optics * effects * adaptive.scale ** 2
   return Math.max(16.7, cost)
 }
 
@@ -145,13 +152,21 @@ describe('自适应降级', () => {
   it('见效但仍然偏慢时逐级降低着色倍率，但不低于下限', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
-    const load: Load = { fixed: 20, glass: 40 }
-    untilChange(adaptive, clock, load)
+    const load: Load = {
+      fixed: 20,
+      glass: 40,
+      effects: 1.5,
+      blur: 6,
+    }
+    while (adaptive.scale === 1 && untilChange(adaptive, clock, load) > 0)
+      continue
     expect(adaptive.scale).toBeCloseTo(0.75)
     untilChange(adaptive, clock, load)
     expect(adaptive.scale).toBeCloseTo(0.5625)
     untilChange(adaptive, clock, load)
     expect(adaptive.scale).toBe(0.5)
+    expect(adaptive.simplified).toBe(true)
+    expect(adaptive.blurScale).toBe(0.5)
     expect(drive(adaptive, clock, load, 2000)).toBe(0)
   })
 
@@ -159,7 +174,8 @@ describe('自适应降级', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     const load: Load = { fixed: 10, glass: 18 }
-    untilChange(adaptive, clock, load)
+    while (adaptive.scale === 1 && untilChange(adaptive, clock, load) > 0)
+      continue
     expect(adaptive.scale).toBeCloseTo(0.75)
     expect(untilChange(adaptive, clock, load)).toBe(100)
     expect(adaptive.scale).toBeCloseTo(0.5625)
@@ -173,6 +189,8 @@ describe('自适应降级', () => {
     run(adaptive, clock, 28, 30)
     expect(run(adaptive, clock, 16.7, 300)).toBe(0)
     expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
   })
 
   it('单次卡顿不会触发调整', () => {
@@ -182,6 +200,7 @@ describe('自适应降级', () => {
     run(adaptive, clock, 60, 1)
     run(adaptive, clock, 16.7, 200)
     expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 
   it('绘制中断后不把空闲时间算作慢帧', () => {
@@ -207,6 +226,8 @@ describe('自适应降级', () => {
     expect(run(adaptive, clock, 41.7, 3000, false)).toBe(0)
     expect(adaptive.scale).toBe(1)
     expect(adaptive.relaxed).toBe(false)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.canvasScale).toBe(1)
   })
 
@@ -214,7 +235,8 @@ describe('自适应降级', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     const load: Load = { fixed: 8, glass: 14 }
-    untilChange(adaptive, clock, load)
+    while (adaptive.scale === 1 && untilChange(adaptive, clock, load) > 0)
+      continue
     expect(drive(adaptive, clock, load, 200)).toBe(0)
     expect(adaptive.scale).toBeCloseTo(0.75)
     expect(run(adaptive, clock, 33.4, 2000, false)).toBe(0)
@@ -228,13 +250,13 @@ describe('自适应降级', () => {
   it('按视频帧节拍绘制期间检验暂停，恢复连续绘制后接着检验', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
-    const load: Load = { fixed: 8, glass: 14 }
+    const load: Load = { fixed: 8, glass: 9, effects: 1.6 }
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     expect(run(adaptive, clock, 33.4, 600, false)).toBe(0)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     expect(drive(adaptive, clock, load, 200)).toBe(0)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
   })
 
   it('夹在连续绘制之间的零星空帧不抹掉变慢的证据', () => {
@@ -246,7 +268,7 @@ describe('自适应降级', () => {
       changes += run(adaptive, clock, 45, 1, false)
     }
     expect(changes).toBe(1)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
   })
 
   it('一段视频节拍把前后两段变慢隔开，各自不足以降级', () => {
@@ -257,35 +279,37 @@ describe('自适应降级', () => {
       expect(run(adaptive, clock, 33.4, 30, false)).toBe(0)
     }
     expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 
   it('恢复流畅一段时间后升回', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
-    untilChange(adaptive, clock, { fixed: 8, glass: 14 })
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    const load: Load = { fixed: 8, glass: 14, effects: 1.5 }
+    untilChange(adaptive, clock, load)
+    expect(adaptive.simplified).toBe(true)
     run(adaptive, clock, 16.7, 200)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     run(adaptive, clock, 16.7, 300)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 
   it('升回后再次变慢时撤回并推迟下一次尝试', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
-    const load: Load = { fixed: 8, glass: 14 }
+    const load: Load = { fixed: 8, glass: 9, effects: 2 }
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     let lowered = clock.now
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(clock.now - lowered).toBeGreaterThan(4000)
     expect(clock.now - lowered).toBeLessThan(6500)
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     lowered = clock.now
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(clock.now - lowered).toBeGreaterThan(8000)
     expect(clock.now - lowered).toBeLessThan(10500)
   })
@@ -293,12 +317,12 @@ describe('自适应降级', () => {
   it('调整后忽略重建绘制目标造成的卡顿帧', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
-    const load: Load = { fixed: 8, glass: 14 }
+    const load: Load = { fixed: 8, glass: 10, effects: 2 }
     untilChange(adaptive, clock, load)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     run(adaptive, clock, 40, 8)
     expect(drive(adaptive, clock, load, 200)).toBe(0)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
   })
 
   it('重置后回到初始状态', () => {
@@ -306,39 +330,118 @@ describe('自适应降级', () => {
     adaptive.setRelaxable(true)
     adaptive.setCanvasFloor(0.5)
     const clock = { now: 0 }
-    const load: Load = { canvas: 30, glass: 20, optics: 4 }
-    for (let i = 0; i < 10 && adaptive.canvasScale === 1; i++)
+    const load: Load = {
+      canvas: 30,
+      glass: 20,
+      optics: 2,
+      effects: 1.5,
+      blur: 6,
+    }
+    for (let i = 0; i < 12 && adaptive.canvasScale === 1; i++)
       untilChange(adaptive, clock, load)
     expect(adaptive.canvasScale).toBeLessThan(1)
     expect(adaptive.relaxed).toBe(true)
+    expect(adaptive.simplified).toBe(true)
+    expect(adaptive.blurScale).toBe(0.5)
     expect(adaptive.scale).toBeLessThan(1)
     adaptive.reset()
     expect(adaptive.scale).toBe(1)
     expect(adaptive.relaxed).toBe(false)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.canvasScale).toBe(1)
   })
 })
 
 describe('降级的顺序', () => {
-  it('光路可以降级时先降光路，再降着色倍率；升回时顺序相反', () => {
+  it('按损失从小到大依次降级：光路 → 细节简化 → 模糊倍率 → 着色倍率 → 画布倍率；升回时顺序相反', () => {
     const adaptive = new AdaptiveScale()
     adaptive.setRelaxable(true)
+    adaptive.setCanvasFloor(1 / 3)
     const clock = { now: 0 }
-    const load: Load = { fixed: 8, glass: 18, optics: 2 }
-    untilChange(adaptive, clock, load)
+    const step = (load: Load | number): string => {
+      const relaxed = adaptive.relaxed
+      const simplified = adaptive.simplified
+      const blurScale = adaptive.blurScale
+      const scale = adaptive.scale
+      const canvasScale = adaptive.canvasScale
+      if (untilChange(adaptive, clock, load, 3000) < 0)
+        return 'none'
+      if (adaptive.canvasScale !== canvasScale)
+        return 'canvas'
+      if (adaptive.scale !== scale)
+        return 'glass'
+      if (adaptive.blurScale !== blurScale)
+        return 'blur'
+      if (adaptive.simplified !== simplified)
+        return 'effects'
+      return adaptive.relaxed !== relaxed
+        ? 'optics'
+        : 'none'
+    }
+    const load: Load = {
+      canvas: 22,
+      glass: 32,
+      optics: 1.5,
+      effects: 1.3,
+      blur: 8,
+    }
+    const lowered: string[] = []
+    for (let name = step(load); name !== 'none'; name = step(load))
+      lowered.push(name)
+    expect(lowered).toEqual([
+      'optics',
+      'effects',
+      'blur',
+      'glass',
+      'glass',
+      'glass',
+      'canvas',
+      'canvas',
+    ])
     expect(adaptive.relaxed).toBe(true)
+    expect(adaptive.simplified).toBe(true)
+    expect(adaptive.blurScale).toBe(0.5)
+    expect(adaptive.scale).toBe(0.5)
+    expect(adaptive.canvasScale).toBeLessThan(1)
+    const raised: string[] = []
+    for (let name = step(16.7); name !== 'none'; name = step(16.7)) {
+      if (raised.at(-1) !== name)
+        raised.push(name)
+    }
+    expect(raised).toEqual([
+      'canvas',
+      'glass',
+      'blur',
+      'effects',
+      'optics',
+    ])
+    expect(adaptive.canvasScale).toBe(1)
     expect(adaptive.scale).toBe(1)
-    untilChange(adaptive, clock, load)
-    expect(adaptive.relaxed).toBe(true)
-    expect(adaptive.scale).toBeCloseTo(0.75)
-    untilChange(adaptive, clock, 16.7)
-    expect(adaptive.scale).toBe(1)
-    expect(adaptive.relaxed).toBe(true)
-    untilChange(adaptive, clock, 16.7)
+    expect(adaptive.blurScale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(adaptive.relaxed).toBe(false)
   })
 
-  it('改用查表后恢复流畅时不再降低着色倍率，也不动画布倍率', () => {
+  it('细节简化和模糊减半已足够流畅时不再降低着色倍率，轮廓保持全分辨率', () => {
+    const adaptive = new AdaptiveScale()
+    const clock = { now: 0 }
+    const load: Load = {
+      fixed: 8,
+      glass: 8,
+      effects: 1.4,
+      blur: 5,
+    }
+    untilChange(adaptive, clock, load)
+    expect(adaptive.simplified).toBe(true)
+    untilChange(adaptive, clock, load)
+    expect(adaptive.blurScale).toBe(0.5)
+    expect(drive(adaptive, clock, load, 200)).toBe(0)
+    expect(adaptive.scale).toBe(1)
+    expect(adaptive.canvasScale).toBe(1)
+  })
+
+  it('改用查表后恢复流畅时不再触碰其余手段', () => {
     const adaptive = new AdaptiveScale()
     adaptive.setRelaxable(true)
     adaptive.setCanvasFloor(0.5)
@@ -346,6 +449,8 @@ describe('降级的顺序', () => {
     untilChange(adaptive, clock, GLASS_BOUND)
     expect(adaptive.relaxed).toBe(true)
     expect(drive(adaptive, clock, GLASS_BOUND, 200)).toBe(0)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.scale).toBe(1)
     expect(adaptive.canvasScale).toBe(1)
   })
@@ -360,18 +465,18 @@ describe('降级的顺序', () => {
     while (clock.now < 120000) {
       untilChange(adaptive, clock, GLASS_BOUND)
       toggles++
-      touched ||= adaptive.scale < 1 || adaptive.canvasScale < 1
+      touched ||= adaptive.simplified || adaptive.blurScale < 1 || adaptive.scale < 1 || adaptive.canvasScale < 1
     }
     expect(touched).toBe(false)
     expect(toggles).toBe(10)
   })
 
-  it('光路不能降级时直接降低着色倍率；改为不能降级时撤销光路降级', () => {
+  it('光路不能降级时从细节简化开始；改为不能降级时撤销光路降级', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, GLASS_BOUND)
     expect(adaptive.relaxed).toBe(false)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     adaptive.reset()
     adaptive.setRelaxable(true)
     untilChange(adaptive, clock, GLASS_BOUND)
@@ -379,57 +484,19 @@ describe('降级的顺序', () => {
     adaptive.setRelaxable(false)
     expect(adaptive.relaxed).toBe(false)
   })
-
-  it('光路与着色倍率都用尽后才降低画布倍率，升回时先升画布倍率', () => {
-    const adaptive = new AdaptiveScale()
-    adaptive.setRelaxable(true)
-    adaptive.setCanvasFloor(1 / 3)
-    const clock = { now: 0 }
-    const step = (load: Load | number): string => {
-      const relaxed = adaptive.relaxed
-      const scale = adaptive.scale
-      const canvasScale = adaptive.canvasScale
-      if (untilChange(adaptive, clock, load, 3000) < 0)
-        return 'none'
-      if (adaptive.canvasScale !== canvasScale)
-        return 'canvas'
-      if (adaptive.scale !== scale)
-        return 'glass'
-      return adaptive.relaxed !== relaxed
-        ? 'optics'
-        : 'none'
-    }
-    const load: Load = { canvas: 22, glass: 40, optics: 2 }
-    const lowered: string[] = []
-    for (let name = step(load); name !== 'none'; name = step(load))
-      lowered.push(name)
-    expect(lowered).toEqual([
-      'optics',
-      'glass',
-      'glass',
-      'glass',
-      'canvas',
-      'canvas',
-    ])
-    expect(adaptive.scale).toBe(0.5)
-    expect(adaptive.canvasScale).toBeCloseTo(Math.sqrt(17.5 / 32 * 0.75))
-    const raised: string[] = []
-    for (let name = step(16.7); name !== 'none'; name = step(16.7)) {
-      if (raised.at(-1) !== name)
-        raised.push(name)
-    }
-    expect(raised).toEqual(['canvas', 'glass', 'optics'])
-    expect(adaptive.canvasScale).toBe(1)
-    expect(adaptive.scale).toBe(1)
-    expect(adaptive.relaxed).toBe(false)
-  })
 })
 
 describe('见效判断', () => {
-  it('降级后间隔没有缩短就撤回', () => {
+  it('降级后间隔没有缩短就撤回并换下一种手段', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, 28)
+    expect(adaptive.simplified).toBe(true)
+    untilChange(adaptive, clock, 28)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(0.5)
+    untilChange(adaptive, clock, 28)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.scale).toBeCloseTo(0.75)
     untilChange(adaptive, clock, 28)
     expect(adaptive.scale).toBe(1)
@@ -439,12 +506,12 @@ describe('见效判断', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, 33.3)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     expect(run(adaptive, clock, 33.3, 10)).toBe(0)
     expect(run(adaptive, clock, 30, 34)).toBe(0)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     untilChange(adaptive, clock, 33.3)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 
   it('降级前的基准取两个慢窗口中较快的一个', () => {
@@ -453,31 +520,31 @@ describe('见效判断', () => {
     expect(run(adaptive, clock, 16.7, 45)).toBe(0)
     expect(run(adaptive, clock, 30, 34)).toBe(0)
     expect(run(adaptive, clock, 36, 28)).toBe(1)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     untilChange(adaptive, clock, 29)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 
   it('升回后过了几秒才变慢也算升回失败', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     untilChange(adaptive, clock, 16.7)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(run(adaptive, clock, 16.7, 300)).toBe(0)
     untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     const unraised = clock.now
     untilChange(adaptive, clock, 16.7)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(clock.now - unraised).toBeGreaterThan(8000)
     expect(run(adaptive, clock, 16.7, 1300)).toBe(0)
-    untilChange(adaptive, clock, { fixed: 8, glass: 14 })
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    untilChange(adaptive, clock, { fixed: 8, glass: 10, effects: 2 })
+    expect(adaptive.simplified).toBe(true)
     const lowered = clock.now
     untilChange(adaptive, clock, 16.7)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     expect(clock.now - lowered).toBeLessThan(6500)
   })
 
@@ -485,39 +552,45 @@ describe('见效判断', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, 28)
+    expect(adaptive.simplified).toBe(true)
     untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     let reverted = clock.now
-    untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    while (!adaptive.simplified && untilChange(adaptive, clock, 28) > 0)
+      continue
+    expect(adaptive.simplified).toBe(true)
     expect(clock.now - reverted).toBeGreaterThan(30000)
-    expect(clock.now - reverted).toBeLessThan(33000)
+    expect(clock.now - reverted).toBeLessThan(35000)
     untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
     reverted = clock.now
-    untilChange(adaptive, clock, 28)
+    while (!adaptive.simplified && untilChange(adaptive, clock, 28) > 0)
+      continue
+    expect(adaptive.simplified).toBe(true)
     expect(clock.now - reverted).toBeGreaterThan(60000)
-    expect(clock.now - reverted).toBeLessThan(63000)
+    expect(clock.now - reverted).toBeLessThan(65000)
   })
 
   it('改善不足一毫秒或不足百分之五都算无效', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     const slight: Load = { fixed: 26, glass: 2 }
-    untilChange(adaptive, clock, slight)
+    while (adaptive.scale === 1 && untilChange(adaptive, clock, slight) > 0)
+      continue
     expect(adaptive.scale).toBeCloseTo(0.75)
     untilChange(adaptive, clock, slight)
     expect(adaptive.scale).toBe(1)
 
     const noisy = new AdaptiveScale()
     const heavy: Load = { fixed: 60, glass: 5 }
-    untilChange(noisy, clock, heavy)
+    while (noisy.scale === 1 && untilChange(noisy, clock, heavy) > 0)
+      continue
     expect(noisy.scale).toBeCloseTo(0.75)
     untilChange(noisy, clock, heavy)
     expect(noisy.scale).toBe(1)
   })
 
-  it('画布像素数是瓶颈时撤回光路与着色倍率，只降低画布倍率', () => {
+  it('画布像素数是瓶颈时撤回其余手段，只降低画布倍率', () => {
     const adaptive = new AdaptiveScale()
     adaptive.setRelaxable(true)
     adaptive.setCanvasFloor(1 / 3)
@@ -526,12 +599,20 @@ describe('见效判断', () => {
     expect(adaptive.relaxed).toBe(true)
     untilChange(adaptive, clock, PIXEL_BOUND)
     expect(adaptive.relaxed).toBe(false)
+    expect(adaptive.simplified).toBe(true)
+    untilChange(adaptive, clock, PIXEL_BOUND)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(0.5)
+    untilChange(adaptive, clock, PIXEL_BOUND)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.scale).toBeCloseTo(0.75)
     untilChange(adaptive, clock, PIXEL_BOUND)
     expect(adaptive.scale).toBe(1)
     expect(adaptive.canvasScale).toBeCloseTo(Math.sqrt(17.5 / 33))
     expect(drive(adaptive, clock, PIXEL_BOUND, 1000)).toBe(0)
     expect(adaptive.relaxed).toBe(false)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.scale).toBe(1)
   })
 
@@ -539,14 +620,14 @@ describe('见效判断', () => {
     const heavy = new AdaptiveScale()
     heavy.setCanvasFloor(0.1)
     const clock = { now: 0 }
-    untilChange(heavy, clock, { canvas: 80 })
-    untilChange(heavy, clock, { canvas: 80 })
+    while (heavy.canvasScale === 1 && untilChange(heavy, clock, { canvas: 80 }) > 0)
+      continue
     expect(heavy.canvasScale).toBeCloseTo(Math.sqrt(0.5))
 
     const mild = new AdaptiveScale()
     mild.setCanvasFloor(0.1)
-    untilChange(mild, clock, { canvas: 20 })
-    untilChange(mild, clock, { canvas: 20 })
+    while (mild.canvasScale === 1 && untilChange(mild, clock, { canvas: 20 }) > 0)
+      continue
     expect(mild.canvasScale).toBeCloseTo(Math.sqrt(0.75))
   })
 
@@ -588,9 +669,11 @@ describe('见效判断', () => {
     adaptive.setCanvasFloor(1 / 3)
     const clock = { now: 0 }
     const load: Load = { canvas: 22 }
-    for (let i = 0; i < 10 && adaptive.canvasScale === 1; i++)
+    for (let i = 0; i < 12 && adaptive.canvasScale === 1; i++)
       untilChange(adaptive, clock, load)
     expect(adaptive.relaxed).toBe(false)
+    expect(adaptive.simplified).toBe(false)
+    expect(adaptive.blurScale).toBe(1)
     expect(adaptive.scale).toBe(1)
     expect(adaptive.canvasScale).toBeCloseTo(Math.sqrt(0.75))
     const end = clock.now + 50000
@@ -599,7 +682,7 @@ describe('见效判断', () => {
     while (clock.now < end) {
       const before = adaptive.canvasScale
       drive(adaptive, clock, load, 1)
-      touched ||= adaptive.relaxed || adaptive.scale < 1
+      touched ||= adaptive.relaxed || adaptive.simplified || adaptive.blurScale < 1 || adaptive.scale < 1
       if (adaptive.canvasScale > before)
         raised++
     }
@@ -612,7 +695,7 @@ describe('见效判断', () => {
     adaptive.setCanvasFloor(1 / 3)
     const clock = { now: 0 }
     const load: Load = { canvas: 40 }
-    for (let i = 0; i < 10 && adaptive.canvasScale > 0.65; i++)
+    for (let i = 0; i < 12 && adaptive.canvasScale > 0.65; i++)
       untilChange(adaptive, clock, load)
     const settled = adaptive.canvasScale
     expect(settled).toBeCloseTo(Math.sqrt(0.5 * 0.75))
@@ -627,7 +710,7 @@ describe('见效判断', () => {
     adaptive.setCanvasFloor(1 / 3)
     const clock = { now: 0 }
     const load: Load = { canvas: 24, glass: 12 }
-    drive(adaptive, clock, load, 500)
+    drive(adaptive, clock, load, 800)
     expect(adaptive.scale).toBeCloseTo(0.5625)
     expect(adaptive.canvasScale).toBeLessThan(1)
   })
@@ -636,11 +719,11 @@ describe('见效判断', () => {
     const adaptive = new AdaptiveScale()
     const clock = { now: 0 }
     untilChange(adaptive, clock, 28)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     expect(run(adaptive, clock, 28, 25)).toBe(0)
     run(adaptive, clock, 1000, 1)
     expect(untilChange(adaptive, clock, 28)).toBeGreaterThan(30)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 })
 

@@ -131,7 +131,10 @@ describe('显示帧探针与自适应降级', () => {
       const optics = adaptive.relaxed
         ? 1
         : load.optics ?? 1
-      clock.now += Math.max(16.7, load.fixed + load.glass * optics * adaptive.scale ** 2)
+      const effects = adaptive.simplified
+        ? 0.75
+        : 1
+      clock.now += Math.max(16.7, load.fixed + load.glass * optics * effects * adaptive.scale ** 2)
       displayFrame()
       if (adaptive.sample(clock.now, probe.mark()))
         changes++
@@ -148,8 +151,9 @@ describe('显示帧探针与自适应降级', () => {
 
     const slow = new AdaptiveScale()
     slow.setRelaxable(true)
-    expect(loaded(slow, new FrameProbe(), { now: 0 }, { fixed: 8, glass: 18, optics: 2 }, 800)).toBe(2)
+    expect(loaded(slow, new FrameProbe(), { now: 0 }, { fixed: 8, glass: 18, optics: 2 }, 800)).toBeGreaterThanOrEqual(2)
     expect(slow.relaxed).toBe(true)
+    expect(slow.simplified).toBe(true)
     expect(slow.scale).toBeCloseTo(0.75)
   })
 
@@ -170,10 +174,10 @@ describe('显示帧探针与自适应降级', () => {
     const clock = { now: 0 }
     simulate(adaptive, probe, clock, 16.7, 600, frame => frame % 2 === 0)
     expect(loaded(adaptive, probe, clock, { fixed: 8, glass: 14 }, 400)).toBe(1)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     expect(simulate(adaptive, probe, clock, 16.7, 2400, frame => frame % 2 === 0)).toBe(0)
-    expect(adaptive.scale).toBeCloseTo(0.75)
+    expect(adaptive.simplified).toBe(true)
     simulate(adaptive, probe, clock, 16.7, 400, () => true)
-    expect(adaptive.scale).toBe(1)
+    expect(adaptive.simplified).toBe(false)
   })
 })

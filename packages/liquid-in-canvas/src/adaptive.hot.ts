@@ -6,6 +6,7 @@ const SLOW_INTERVAL = 19.5
 const FAST_INTERVAL = 17.5
 const STEP = 0.75
 const MIN_SCALE = 0.5
+const BLUR_LOW = 0.5
 const CANVAS_PIXELS = 0.75
 const CANVAS_PIXELS_MIN = 0.5
 const CANVAS_STEP = Math.sqrt(CANVAS_PIXELS)
@@ -22,13 +23,17 @@ const SKIP_DELAY_MAX = 240000
 
 const NONE = -1
 const OPTICS = 0
-const GLASS = 1
-const CANVAS = 2
-const MEANS = 3
+const EFFECTS = 1
+const BLUR = 2
+const GLASS = 3
+const CANVAS = 4
+const MEANS = 5
 
 export class AdaptiveScale {
   scale = 1
   relaxed = false
+  simplified = false
+  blurScale = 1
   canvasScale = 1
   spanBound = true
   span = Infinity
@@ -59,6 +64,8 @@ export class AdaptiveScale {
   reset(): void {
     this.scale = 1
     this.relaxed = false
+    this.simplified = false
+    this.blurScale = 1
     this.canvasScale = 1
     this.last = 0
     this.sampled = 0
@@ -170,7 +177,7 @@ export class AdaptiveScale {
     }
     this.slowWindows = 0
     this.slowMin = Infinity
-    if (mean < FAST_INTERVAL && (this.canvasScale < 1 || this.scale < 1 || this.relaxed)) {
+    if (mean < FAST_INTERVAL && (this.canvasScale < 1 || this.scale < 1 || this.blurScale < 1 || this.simplified || this.relaxed)) {
       this.fastSince ||= now
       if (now - this.fastSince < this.retryDelay)
         return false
@@ -186,6 +193,15 @@ export class AdaptiveScale {
         this.raisedFrom = this.scale
         this.scale = snap(Math.min(1, this.scale / STEP), STEP)
         this.raised = GLASS
+      }
+      else if (this.blurScale < 1) {
+        this.raisedFrom = this.blurScale
+        this.blurScale = 1
+        this.raised = BLUR
+      }
+      else if (this.simplified) {
+        this.simplified = false
+        this.raised = EFFECTS
       }
       else {
         this.relaxed = false
@@ -214,6 +230,14 @@ export class AdaptiveScale {
         return false
       this.relaxed = true
     }
+    else if (raised === EFFECTS) {
+      if (this.simplified)
+        return false
+      this.simplified = true
+    }
+    else if (raised === BLUR) {
+      this.blurScale = Math.min(this.blurScale, this.raisedFrom)
+    }
     else if (raised === GLASS) {
       this.scale = Math.min(this.scale, this.raisedFrom)
     }
@@ -231,6 +255,10 @@ export class AdaptiveScale {
   private available(means: number): boolean {
     if (means === OPTICS)
       return this.relaxable && !this.relaxed
+    if (means === EFFECTS)
+      return !this.simplified
+    if (means === BLUR)
+      return this.blurScale > BLUR_LOW + 0.001
     if (means === GLASS)
       return this.scale > MIN_SCALE + 0.001
     if (means === CANVAS)
@@ -258,6 +286,13 @@ export class AdaptiveScale {
     if (means === OPTICS) {
       this.relaxed = true
     }
+    else if (means === EFFECTS) {
+      this.simplified = true
+    }
+    else if (means === BLUR) {
+      this.trialPrevious = this.blurScale
+      this.blurScale = BLUR_LOW
+    }
     else if (means === GLASS) {
       this.trialPrevious = this.scale
       this.scale = Math.max(MIN_SCALE, this.scale * STEP)
@@ -281,6 +316,10 @@ export class AdaptiveScale {
   private restore(means: number): void {
     if (means === OPTICS)
       this.relaxed = false
+    else if (means === EFFECTS)
+      this.simplified = false
+    else if (means === BLUR)
+      this.blurScale = this.trialPrevious
     else if (means === GLASS)
       this.scale = this.trialPrevious
     else

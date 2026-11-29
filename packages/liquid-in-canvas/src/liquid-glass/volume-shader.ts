@@ -84,6 +84,54 @@ ${blend}
   }`
 }
 
+export function blurPairSampler(): string {
+  const weightsA = BLUR_SIGMAS.map((sigma, i) => {
+    const previous = BLUR_SIGMAS[i - 1] ?? 0
+    return `  let wa${i} = clamp((va - ${wgslFloat(previous * previous)}) / ${wgslFloat(sigma * sigma - previous * previous)}, 0.0, 1.0);`
+  })
+  const weightsB = BLUR_SIGMAS.map((sigma, i) => {
+    const previous = BLUR_SIGMAS[i - 1] ?? 0
+    return `  let wb${i} = clamp((vb - ${wgslFloat(previous * previous)}) / ${wgslFloat(sigma * sigma - previous * previous)}, 0.0, 1.0);`
+  })
+  const levels = BLUR_SIGMAS.map((_, i) => {
+    const needA = i + 1 < BLUR_SIGMAS.length
+      ? `wa${i} > 0.0 && wa${i + 1} < 1.0`
+      : `wa${i} > 0.0`
+    const needB = i + 1 < BLUR_SIGMAS.length
+      ? `wb${i} > 0.0 && wb${i + 1} < 1.0`
+      : `wb${i} > 0.0`
+    return /* wgsl */`  {
+    let na = ${needA};
+    let nb = ${needB};
+    if (na || nb) {
+      let s = textureSampleLevel(blur${i}, samp, at, 0.0).rgb;
+      if (na) { sa = mix(sa, s, wa${i}); }
+      if (nb) { sb = mix(sb, s, wb${i}); }
+    }
+  }`
+  })
+  return /* wgsl */`
+struct BlurPair {
+  a: vec3f,
+  b: vec3f,
+}
+
+fn sample_blur_pair(at: vec2f, va: f32, vb: f32) -> BlurPair {
+${weightsA.join('\n')}
+${weightsB.join('\n')}
+  var sa = vec3f(0.0);
+  var sb = vec3f(0.0);
+  if (wa0 < 1.0 || wb0 < 1.0) {
+    let s = textureSampleLevel(source, samp, at, 0.0).rgb;
+    if (wa0 < 1.0) { sa = s; }
+    if (wb0 < 1.0) { sb = s; }
+  }
+${levels.join('\n')}
+  return BlurPair(sa, sb);
+}
+`
+}
+
 export function blurSampler(name: string, coords: readonly string[]): string {
   const pick = (texture: string): string => coords.length === 1
     ? `textureSampleLevel(${texture}, samp, ${coords[0]}, 0.0).rgb`
@@ -254,6 +302,7 @@ fn fusion_ramp(distance: f32, reach: f32) -> vec2f {
 }
 
 fn glass_lens(xy: vec2f, m: Member) -> vec2f {
+  if (m.depth.w <= 0.0) { return vec2f(0.0); }
   let local = xy - m.box.xy;
   let reach = max(min(m.box.z, m.box.w), 0.001);
   let inward = clamp((m.box.zw - abs(local)) / reach, vec2f(0.0), vec2f(1.0));
@@ -304,7 +353,7 @@ fn glass_finish(screen_uv: vec2f, normal: vec3f, refracted: vec3f, variance: f32
   let rim_white = vec3f((0.16 * lit_weight + top_glint) * brightness);
   return color + rim_boost + rim_white;
 }
-${blurSampler('sample_blur', ['at'])}${blurSampler('sample_blur_rgb', ['red', 'green', 'blue'])}`
+${blurSampler('sample_blur', ['at'])}${blurSampler('sample_blur_rgb', ['red', 'green', 'blue'])}${blurPairSampler()}`
 }
 
 export function clipCoverage(count: number): string {
@@ -313,6 +362,11 @@ ${each(count, i => `  {
     let outside = glass_clip(xy, u.members[${i}].clip);
     clip_coverage = max(clip_coverage, 1.0 - smoothstep(-0.5, 0.5, outside));
   }`)}`
+}
+
+export function clipCoverageFrom(count: number, prefix = 'c'): string {
+  return /* wgsl */`  var clip_coverage = 0.0;
+${each(count, i => `  clip_coverage = max(clip_coverage, 1.0 - smoothstep(-0.5, 0.5, ${prefix}${i}));`)}`
 }
 
 export function fuseOutlines(count: number, first: string, extra: string): string {
@@ -345,29 +399,8 @@ ${extra}
   }`
 }
 
-function glassBody(count: number): string {
-  return /* wgsl */`fn glass_body(xy: vec2f) -> Body {
-  var b: Body;
-${each(count, i => `  let d${i} = glass_outline(xy, u.members[${i}]);
-  let c${i} = glass_clip(xy, u.members[${i}].clip);`)}
-  var distance: f32;
-  var clips = array<f32, ${count}>(${each(count, i => `c${i}`).split('\n').join(', ')});
-${fuseOutlines(count, `    b.clip = max(clips[index], -m.depth.x - 1.0);`, `    b.clip = mix(max(clips[index], -m.depth.x - 1.0), b.clip, h);`)}
-  b.owner = 0;
-  b.nearest = max(d0, c0);
-  b.second = 1000000.0;
-${each(count, i => `  {
-    let apart = max(d${i}, c${i});
-    if (apart < b.nearest) {
-      b.second = b.nearest;
-      b.nearest = apart;
-      b.owner = ${i};
-    } else {
-      b.second = min(b.second, apart);
-    }
-  }`, 1)}
-  b.planar = distance;
-  var top_slope = 0.0;
+export function bodyDominance(count: number): string {
+  return /* wgsl */`  var top_slope = 0.0;
   var bottom_slope = 0.0;
   var bevel_slope = 0.0;
 ${fuseDominance(count, `      b.middle = m.depth.y + m.depth.x;
@@ -382,9 +415,131 @@ ${fuseDominance(count, `      b.middle = m.depth.y + m.depth.x;
       b.half_depth = mix(b.half_depth, m.depth.x, w);
       b.bevel = mix(b.bevel, bevel, w);
       b.shape = mix(b.shape, m.profile.zw, w);`)}
-  b.lipschitz = 1.0 + max(top_slope, bottom_slope) + bevel_slope;
+  b.lipschitz = 1.0 + max(top_slope, bottom_slope) + bevel_slope;`
+}
+
+function glassBody(count: number): string {
+  return /* wgsl */`fn glass_body(xy: vec2f) -> Body {
+  var b: Body;
+${each(count, i => `  let d${i} = glass_outline(xy, u.members[${i}]);
+  let c${i} = glass_clip(xy, u.members[${i}].clip);`)}
+  var distance: f32;
+  var clips = array<f32, ${count}>(${each(count, i => `c${i}`).split('\n').join(', ')});
+${fuseOutlines(count, `    b.clip = max(clips[index], -m.depth.x - 1.0);`, `    b.clip = mix(max(clips[index], -m.depth.x - 1.0), b.clip, h);`)}
+  b.planar = distance;
+${bodyDominance(count)}
   return b;
 }`
+}
+
+function shadowProjection(count: number): string {
+  return /* wgsl */`fn glass_shadow_distance(xy: vec2f) -> f32 {
+${each(count, i => `  let d${i} = glass_outline(xy, u.members[${i}]);
+  let c${i} = glass_clip(xy, u.members[${i}].clip);`)}
+  var distance: f32;
+  var clip = 0.0;
+  var clips = array<f32, ${count}>(${each(count, i => `c${i}`).split('\n').join(', ')});
+${fuseOutlines(count, `    clip = max(clips[index], -m.depth.x - 1.0);`, `    clip = mix(max(clips[index], -m.depth.x - 1.0), clip, h);`)}
+  return max(distance, clip);
+}`
+}
+
+export function fieldShadeOptics(count: number): string {
+  return /* wgsl */`
+struct Body {
+  planar: f32,
+  clip: f32,
+  middle: f32,
+  half_depth: f32,
+  bevel: vec2f,
+  shape: vec2f,
+  lipschitz: f32,
+}
+
+${shadowProjection(count)}
+
+fn glass_section(planar: f32, height: f32, b: Body) -> f32 {
+  let scale = select(b.shape.y, 1.0, height > 0.0);
+  let bevel = max(b.bevel * scale, vec2f(0.5));
+  let unit = vec2f(planar + bevel.x, abs(height) - b.half_depth + bevel.y) / bevel;
+  let positive = max(unit, vec2f(0.0));
+  let power = b.shape.x;
+  var rounded = positive.x + positive.y;
+  if (positive.x > 0.0 && positive.y > 0.0) {
+    rounded = pow(pow(positive.x, power) + pow(positive.y, power), 1.0 / power);
+  }
+  let lipschitz = min(1.0, exp2(0.5 - 1.0 / power));
+  let curved = (rounded + min(max(unit.x, unit.y), 0.0) - 1.0) * min(bevel.x, bevel.y) * lipschitz;
+  return max(curved, max(planar, abs(height) - b.half_depth));
+}
+
+struct Material {
+  optics: vec4f,
+  ior: f32,
+  colored: vec4f,
+  color: vec3f,
+  lens: vec2f,
+  tone: vec2f,
+}
+
+fn glass_material(p: vec3f) -> Material {
+  let xy = p.xy;
+${each(count, i => `  let d${i} = glass_outline(xy, u.members[${i}]);`)}
+  var optics: vec4f;
+  var ior: f32;
+  var colored: vec4f;
+  var lens: vec2f;
+  var tone: vec2f;
+${fuseDominance(count, `      optics = m.appearance;
+      ior = m.refraction.x;
+      colored = m.color;
+      lens = glass_lens(xy, m);
+      tone = m.extra.yz;`, `      optics = mix(optics, m.appearance, ramp.x);
+      ior = mix(ior, m.refraction.x, ramp.x);
+      colored = mix(colored, m.color, ramp.x);
+      lens = mix(lens, glass_lens(xy, m), ramp.x);
+      tone = mix(tone, m.extra.yz, ramp.x);`)}
+  var material: Material;
+  material.optics = optics;
+  material.ior = ior;
+  material.colored = colored;
+  material.color = colored.rgb / max(optics.z, 0.0001);
+  material.lens = lens;
+  material.tone = tone;
+  return material;
+}
+
+struct Paths {
+  height: f32,
+  normal: vec3f,
+  red: vec3f,
+  green: vec3f,
+  blue: vec3f,
+}
+
+fn glass_shade(screen_uv: vec2f, material: Material, paths: Paths) -> vec4f {
+  let viewport = u.screen.zw;
+  let normal = paths.normal;
+  let green_uv = clamp((paths.green.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
+  var sampled: vec3f;
+  if (u.shadow.z > 0.5) {
+    sampled = sample_blur(green_uv, material.optics.x);
+  } else {
+    let red_uv = clamp((paths.red.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
+    let blue_uv = clamp((paths.blue.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
+    sampled = sample_blur_rgb(red_uv, green_uv, blue_uv, material.optics.x);
+  }
+  let transmitted = glass_tone(sampled, material.tone);
+  let tinted = mix(transmitted, material.color, material.optics.z);
+  let valid_all = min(paths.red.z, min(paths.green.z, paths.blue.z));
+  var refracted = tinted;
+  if (valid_all < 1.0) {
+    let local_environment = glass_tone(sample_blur(screen_uv, material.optics.x), material.tone);
+    refracted = mix(mix(local_environment, material.color, material.optics.z), tinted, valid_all);
+  }
+  return vec4f(glass_finish(screen_uv, normal, refracted, material.optics.x, material.optics.w, u.params.z), material.colored.a);
+}
+`
 }
 
 export function raymarchOptics(count: number): string {
@@ -397,12 +552,11 @@ struct Body {
   bevel: vec2f,
   shape: vec2f,
   lipschitz: f32,
-  owner: i32,
-  nearest: f32,
-  second: f32,
 }
 
 ${glassBody(count)}
+
+${shadowProjection(count)}
 
 fn glass_section(planar: f32, height: f32, b: Body) -> f32 {
   let scale = select(b.shape.y, 1.0, height > 0.0);
@@ -410,7 +564,10 @@ fn glass_section(planar: f32, height: f32, b: Body) -> f32 {
   let unit = vec2f(planar + bevel.x, abs(height) - b.half_depth + bevel.y) / bevel;
   let positive = max(unit, vec2f(0.0));
   let power = b.shape.x;
-  let rounded = pow(pow(positive.x, power) + pow(positive.y, power), 1.0 / power);
+  var rounded = positive.x + positive.y;
+  if (positive.x > 0.0 && positive.y > 0.0) {
+    rounded = pow(pow(positive.x, power) + pow(positive.y, power), 1.0 / power);
+  }
   let lipschitz = min(1.0, exp2(0.5 - 1.0 / power));
   let curved = (rounded + min(max(unit.x, unit.y), 0.0) - 1.0) * min(bevel.x, bevel.y) * lipschitz;
   return max(curved, max(planar, abs(height) - b.half_depth));
@@ -432,24 +589,32 @@ fn glass_projection(xy: vec2f) -> f32 {
   return max(glass_section(b.planar, 0.0, b), b.clip);
 }
 
-fn glass_normal(p: vec3f) -> vec3f {
+fn glass_normal_at(p: vec3f, b: Body) -> vec3f {
   let e = 0.08;
   let x = glass_distance(p + vec3f(e, 0.0, 0.0)) - glass_distance(p - vec3f(e, 0.0, 0.0));
   let y = glass_distance(p + vec3f(0.0, e, 0.0)) - glass_distance(p - vec3f(0.0, e, 0.0));
-  let b = glass_body(p.xy);
   let z = max(glass_section(b.planar, p.z + e - b.middle, b), b.clip) - max(glass_section(b.planar, p.z - e - b.middle, b), b.clip);
   return normalize(vec3f(x, y, z) + vec3f(0.0, 0.0, 0.00001));
 }
 
-fn glass_entry(xy: vec2f) -> vec4f {
+fn glass_normal(p: vec3f) -> vec3f {
+  return glass_normal_at(p, glass_body(p.xy));
+}
+
+fn glass_entry_body(xy: vec2f, b: Body) -> vec4f {
+  if (b.clip >= 0.02) { return vec4f(xy, 0.0, 0.0); }
   var p = vec3f(xy, u.params.x);
   for (var i = 0; i < 64; i++) {
-    let d = glass_distance(p);
+    let d = max(glass_section(b.planar, p.z - b.middle, b), b.clip);
     if (d < 0.02) { return vec4f(p, 1.0); }
     p.z -= max(d * 0.85, 0.025);
     if (p.z < 0.0) { break; }
   }
   return vec4f(p, 0.0);
+}
+
+fn glass_entry(xy: vec2f) -> vec4f {
+  return glass_entry_body(xy, glass_body(xy));
 }
 
 fn glass_exit(entry: vec3f, normal: vec3f, ior: f32) -> vec4f {
@@ -458,9 +623,10 @@ fn glass_exit(entry: vec3f, normal: vec3f, ior: f32) -> vec4f {
   var path = 0.12;
   var bounced = false;
   for (var i = 0; i < 64; i++) {
-    let d = glass_march(p, direction);
-    if (d.x > -0.025) {
-      let outward = glass_normal(p);
+    let b = glass_body(p.xy);
+    let d = max(glass_section(b.planar, p.z - b.middle, b), b.clip);
+    if (d > -0.025) {
+      let outward = glass_normal_at(p, b);
       let outgoing = refract(direction, -outward, ior);
       if (dot(outgoing, outgoing) > 0.01) {
         let travel = max(p.z, 0.0) / max(-outgoing.z, 0.02);
@@ -472,7 +638,8 @@ fn glass_exit(entry: vec3f, normal: vec3f, ior: f32) -> vec4f {
       p += direction * 0.5;
       bounced = true;
     } else {
-      let step = max(-d.y * 0.85, 0.035);
+      let safe = d / (abs(direction.z) + b.lipschitz * length(direction.xy));
+      let step = max(-safe * 0.85, 0.035);
       p += direction * step;
       path += step;
     }
@@ -523,10 +690,10 @@ struct Paths {
   blue: vec3f,
 }
 
-fn glass_paths(entry: vec3f, ior: f32, spread: f32) -> Paths {
+fn glass_paths_body(entry: vec3f, b: Body, ior: f32, spread: f32) -> Paths {
   var paths: Paths;
   paths.height = entry.z;
-  paths.normal = glass_normal(entry);
+  paths.normal = glass_normal_at(entry, b);
   var red = vec4f(0.0);
   var green = vec4f(0.0);
   var blue = vec4f(0.0);
@@ -550,13 +717,23 @@ fn glass_paths(entry: vec3f, ior: f32, spread: f32) -> Paths {
   return paths;
 }
 
+fn glass_paths(entry: vec3f, ior: f32, spread: f32) -> Paths {
+  return glass_paths_body(entry, glass_body(entry.xy), ior, spread);
+}
+
 fn glass_shade(screen_uv: vec2f, material: Material, paths: Paths) -> vec4f {
   let viewport = u.screen.zw;
   let normal = paths.normal;
-  let red_uv = clamp((paths.red.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
   let green_uv = clamp((paths.green.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
-  let blue_uv = clamp((paths.blue.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
-  let transmitted = glass_tone(sample_blur_rgb(red_uv, green_uv, blue_uv, material.optics.x), material.tone);
+  var sampled: vec3f;
+  if (u.shadow.z > 0.5) {
+    sampled = sample_blur(green_uv, material.optics.x);
+  } else {
+    let red_uv = clamp((paths.red.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
+    let blue_uv = clamp((paths.blue.xy + material.lens) / viewport, u.valid.xy, u.valid.zw);
+    sampled = sample_blur_rgb(red_uv, green_uv, blue_uv, material.optics.x);
+  }
+  let transmitted = glass_tone(sampled, material.tone);
   let tinted = mix(transmitted, material.color, material.optics.z);
   let valid_all = min(paths.red.z, min(paths.green.z, paths.blue.z));
   var refracted = tinted;
@@ -567,11 +744,16 @@ fn glass_shade(screen_uv: vec2f, material: Material, paths: Paths) -> vec4f {
   return vec4f(glass_finish(screen_uv, normal, refracted, material.optics.x, material.optics.w, u.params.z), material.colored.a);
 }
 
-fn glass_trace(xy: vec2f, screen_uv: vec2f) -> vec4f {
-  let entry = glass_entry(xy);
+fn glass_trace_body(xy: vec2f, screen_uv: vec2f, b: Body) -> vec4f {
+  let entry = glass_entry_body(xy, b);
   if (entry.w <= 0.5) { return vec4f(0.0, 0.0, 0.0, -1.0); }
   let material = glass_material(entry.xyz);
-  return glass_shade(screen_uv, material, glass_paths(entry.xyz, material.ior, material.optics.y * ${wgslFloat(DISPERSION_SPREAD)}));
+  let spread = select(material.optics.y * ${wgslFloat(DISPERSION_SPREAD)}, 0.0, u.shadow.z > 0.5);
+  return glass_shade(screen_uv, material, glass_paths_body(entry.xyz, b, material.ior, spread));
+}
+
+fn glass_trace(xy: vec2f, screen_uv: vec2f) -> vec4f {
+  return glass_trace_body(xy, screen_uv, glass_body(xy));
 }
 `
 }
@@ -603,30 +785,45 @@ fn volume(in: VertexOutput) -> @location(0) vec4f {
   let viewport = u.screen.zw;
   let screen_uv = in.position.xy / u.screen.xy;
   let xy = screen_uv * viewport;
-  let outline = glass_projection(xy);
-  let distance = glass_projection(xy - vec2f(0.0, 4.0));
-  var shadow_alpha = exp(max(distance, 0.0) / max(u.shadow.y, 1.0) * -4.0) * u.shadow.x;
-  if (outline > 0.0 && shadow_alpha > 0.002) {
-    shadow_alpha *= shadow_strength(screen_uv, u.members[0].appearance.x);
-  }
-  var result = vec4f(0.0, 0.0, 0.0, shadow_alpha);
-  let coverage = 1.0 - smoothstep(-0.7, 0.3, outline);
+  let b = glass_body(xy);
+  let outline = max(glass_section(b.planar, 0.0, b), b.clip);
+  var result = vec4f(0.0);
+  var has_glass = false;
   if (outline < 0.02) {
+    let coverage = 1.0 - smoothstep(-0.7, 0.3, outline);
     let top = glass_slab(xy);
     if (top >= 0.0) {
       let material = glass_material(vec3f(xy, top));
       let here = clamp(screen_uv, u.valid.xy, u.valid.zw);
       let through = clamp(screen_uv + material.lens / viewport, u.valid.xy, u.valid.zw);
       let transmitted = glass_tone(sample_blur(through, material.optics.x), material.tone);
-      let environment = sample_blur(here, material.optics.x + ${wgslFloat(REFLECTION_VARIANCE)});
-      let reflected = mix(mix(transmitted, material.color, material.optics.z), environment, clamp(material.optics.w * 0.034, 0.0, 1.0));
+      let tinted = mix(transmitted, material.color, material.optics.z);
+      var reflected = tinted;
+      if (u.shadow.z <= 0.5) {
+        let environment = sample_blur(here, material.optics.x + ${wgslFloat(REFLECTION_VARIANCE)});
+        reflected = mix(tinted, environment, clamp(material.optics.w * 0.034, 0.0, 1.0));
+      }
       result = vec4f(reflected, material.colored.a * coverage);
+      has_glass = true;
     } else {
-      let traced = glass_trace(xy, screen_uv);
+      let traced = glass_trace_body(xy, screen_uv, b);
       if (traced.a >= 0.0) {
         result = vec4f(traced.rgb, traced.a * coverage);
+        has_glass = true;
       }
     }
+  }
+  if (!has_glass) {
+    let distance = glass_shadow_distance(xy - vec2f(0.0, 4.0));
+    var shadow_alpha = exp(max(distance, 0.0) / max(u.shadow.y, 1.0) * -4.0) * u.shadow.x;
+    if (outline > 0.0 && shadow_alpha > 0.002) {
+      if (u.shadow.z > 0.5) {
+        shadow_alpha *= 0.7;
+      } else {
+        shadow_alpha *= shadow_strength(screen_uv, u.members[0].appearance.x);
+      }
+    }
+    result = vec4f(0.0, 0.0, 0.0, shadow_alpha);
   }
 ${clipCoverage(count)}
   return vec4f(result.rgb, result.a * clip_coverage);

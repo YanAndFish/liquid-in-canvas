@@ -27,6 +27,8 @@ interface ObservedStage {
     spanBound: boolean
     span: number
     bounded: number
+    simplified: boolean
+    blurScale: number
   }
   setResolution: CanvasStage['setResolution']
   setOptics: CanvasStage['setOptics']
@@ -82,15 +84,17 @@ let gpuPassSums: number[] = []
 let gpuPassTimes: number[][] = []
 let gpuPassInfo: PassInfo[][] = []
 let positions: number[] = []
-let adaptation: [number, number, number, string][] = []
+let adaptation: [number, number, number, string, boolean, number][] = []
 let measurementStart = 0
 let lastState = ''
-const adaptationLog: [number, number, number, string][] = []
+const adaptationLog: [number, number, number, string, boolean, number][] = []
 let lastLoggedState = ''
 
 function recordAdaptation(stage: ObservedStage, now: number): void {
   const metrics = stage.getMetrics()
-  const state = `${metrics.dpr.toFixed(3)} ${metrics.glassDpr.toFixed(3)} ${metrics.optics}`
+  const simplified = metrics.simplified ?? false
+  const blurScale = metrics.blurScale ?? 1
+  const state = `${metrics.dpr.toFixed(3)} ${metrics.glassDpr.toFixed(3)} ${metrics.optics} ${simplified ? 1 : 0} ${blurScale.toFixed(2)}`
   if (state !== lastLoggedState) {
     lastLoggedState = state
     adaptationLog.push([
@@ -98,6 +102,8 @@ function recordAdaptation(stage: ObservedStage, now: number): void {
       +metrics.dpr.toFixed(3),
       +metrics.glassDpr.toFixed(3),
       metrics.optics,
+      simplified,
+      +blurScale.toFixed(2),
     ])
   }
   if (active && state !== lastState) {
@@ -107,6 +113,8 @@ function recordAdaptation(stage: ObservedStage, now: number): void {
       +metrics.dpr.toFixed(3),
       +metrics.glassDpr.toFixed(3),
       metrics.optics,
+      simplified,
+      +blurScale.toFixed(2),
     ])
   }
 }
@@ -136,6 +144,10 @@ prototype.draw = function (event) {
     readMetrics = this.getMetrics.bind(this)
     if (query.get('spanBound') === '0')
       this.adaptive.spanBound = false
+    if (query.get('simplified') === '1')
+      this.adaptive.simplified = true
+    if (query.has('blurScale'))
+      this.adaptive.blurScale = Number(query.get('blurScale'))
     readAdaptive = () => this.adaptive
   }
   const gpu = this.gpu

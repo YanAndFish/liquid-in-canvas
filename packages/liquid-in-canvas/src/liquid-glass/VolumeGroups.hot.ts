@@ -29,6 +29,7 @@ export interface VolumeShading {
   cssWidth: number
   cssHeight: number
   split: number
+  simplified?: boolean
 }
 
 export interface VolumeGroupPlan extends StackGroup {
@@ -183,7 +184,7 @@ export class VolumePlanner {
   }
 }
 
-export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGroupPlan, profiles: ProfileTable | null = null): boolean {
+export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGroupPlan, profiles: ProfileTable | null = null, simplified = false): boolean {
   const brightness = srgbToLinear(plan.members[0]!.brightness)
   data[start] = plan.ceiling
   data[start + 1] = plan.reach
@@ -191,6 +192,7 @@ export function writeVolumeGroup(data: NumberSink, start: number, plan: VolumeGr
   data[start + 3] = plan.apart
   data[start + 4] = plan.shadowAlpha
   data[start + 5] = plan.shadowSize
+  data[start + 6] = simplified ? 1 : 0
   const valid = plan.valid
   data[start + 8] = valid.left
   data[start + 9] = valid.top
@@ -369,7 +371,7 @@ export class VolumeGroups {
     if (shading.scale >= 1) {
       for (let i = 0; i < planner.count; i++) {
         const bounds = planner.plans[i]!.bounds
-        this.push(canvas, SLOT_CANVAS, planner.plans[i]!, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true)
+        this.push(canvas, SLOT_CANVAS, planner.plans[i]!, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, shading.pixelWidth, shading.pixelHeight, true, shading.simplified === true)
       }
       return
     }
@@ -400,7 +402,7 @@ export class VolumeGroups {
           ? 1
           : 0) === index) {
           const bounds = plan.bounds
-          this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true)
+          this.push(band.list, SLOT_TARGET, plan, bounds.left, bounds.top, bounds.right, bounds.bottom, shading.cssWidth, shading.cssHeight, width, height, true, shading.simplified === true)
         }
       }
       const cover = band.cover
@@ -431,7 +433,7 @@ export class VolumeGroups {
     const bottom = Math.min(bounds.bottom, limit.bottom)
     if (right <= left || bottom <= top)
       return
-    this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false)
+    this.push(list, SLOT_TARGET, plan, left, top, right, bottom, cssWidth, cssHeight, targetWidth, targetHeight, false, false)
   }
 
   encode(encoder: GPUCommandEncoder): void {
@@ -492,6 +494,7 @@ export class VolumeGroups {
     targetWidth: number,
     targetHeight: number,
     primary: boolean,
+    simplified: boolean,
   ): void {
     const start = this.frame.rect(
       HEADER_FLOATS + VOLUME_GROUP_FLOATS + plan.count * VOLUME_MEMBER_FLOATS,
@@ -508,7 +511,7 @@ export class VolumeGroups {
       ? null
       : this.profiles
     const group = start + HEADER_FLOATS
-    const traced = writeVolumeGroup(this.frame.data, group, plan, profiles) || plan.count > 1
+    const traced = writeVolumeGroup(this.frame.data, group, plan, profiles, simplified) || plan.count > 1
     let pipelines = this.table(traced)
     let textures: GPUBindGroup | null = null
     const fields = this.fields
@@ -519,13 +522,18 @@ export class VolumeGroups {
           if (primary && fields.prepare(entry, this.frame.data, group, plan.count, profiles, targetWidth / cssWidth))
             this.bake(fields, entry, plan, start, targetWidth, targetHeight, cssWidth, cssHeight)
           if (entry.live || entry.fade > 0) {
-            const data = this.frame.data
-            data[group + 12] = Math.round((entry.anchorX + entry.originX) * entry.ratio)
-            data[group + 13] = Math.round((entry.anchorY + entry.originY) * entry.ratio)
-            data[group + 14] = entry.ratio * cssWidth / targetWidth
-            data[group + 15] = entry.fade
-            pipelines = this.fieldPipelines
-            textures = this.fieldGroup(fields, entry, plan.level)
+            if (entry.textures !== null) {
+              const data = this.frame.data
+              data[group + 12] = Math.round((entry.anchorX + entry.originX) * entry.ratio)
+              data[group + 13] = Math.round((entry.anchorY + entry.originY) * entry.ratio)
+              data[group + 14] = entry.ratio * cssWidth / targetWidth
+              data[group + 15] = entry.fade
+              pipelines = this.fieldPipelines
+              textures = this.fieldGroup(fields, entry, plan.level)
+            }
+            else {
+              pipelines = this.hybridPipelines
+            }
           }
           else {
             pipelines = this.profilePipelines
