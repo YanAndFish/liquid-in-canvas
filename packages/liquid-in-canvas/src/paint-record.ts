@@ -15,6 +15,14 @@ function rendered(element: Element): boolean {
   return typeof element.checkVisibility !== 'function' || element.checkVisibility(RENDERED)
 }
 
+export function inTopLayer(canvas: HTMLCanvasElement, element: Element): boolean {
+  for (let node: Element | null = element; node && node !== canvas; node = node.parentElement) {
+    if (getComputedStyle(node).getPropertyValue('overlay') === 'auto')
+      return true
+  }
+  return false
+}
+
 export class PaintRecordWatch {
   private readonly canvas: HTMLCanvasElement
   private pending = 0
@@ -30,7 +38,7 @@ export class PaintRecordWatch {
   missed(element: Element, cause: unknown): void {
     if (!isMissingPaintRecord(cause) || boxless(element))
       throw cause
-    if (!rendered(element)) {
+    if (!rendered(element) || inTopLayer(this.canvas, element)) {
       this.pending = 0
       return
     }
