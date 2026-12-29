@@ -1,9 +1,10 @@
 import type { DrawList } from './frame.hot'
 import type { ElementTexture, StageGpu } from './gpu'
 import { STAGE_OVERLAY_ATTR } from './contract'
-import { clearElementGeometry, ownsElement } from './element-geometry'
+import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable } from './element-geometry'
 import { HEADER_FLOATS } from './frame'
 import { createElementTexture, disposeElementTexture, SLOT_CANVAS } from './gpu'
+import { PaintRecordWatch } from './paint-record'
 import { GLASS_LAYER_RANGE, OVERLAY_TOP_LAYER, overlayRenderOrder } from './render-order'
 
 export function parseOverlayLayer(raw: string | null): number {
@@ -17,13 +18,16 @@ export class CanvasOverlay {
   private readonly canvas: HTMLCanvasElement
   private readonly element: HTMLElement
   private readonly gpu: StageGpu
+  private readonly record: PaintRecordWatch
+  private readonly addedDrawable: boolean
   private target: ElementTexture | null = null
 
   constructor(canvas: HTMLCanvasElement, element: HTMLElement, gpu: StageGpu) {
     this.canvas = canvas
     this.element = element
     this.gpu = gpu
-    element.setAttribute('drawable', '')
+    this.record = new PaintRecordWatch(canvas)
+    this.addedDrawable = claimDrawable(element)
     canvas.updateElementGeometry(element, {
       canvasTransform: new DOMMatrix(),
     })
@@ -44,14 +48,15 @@ export class CanvasOverlay {
       this.target = target
     }
     const frame = this.gpu.frame
-    if (!frame.uploadPainted(this.element, target.texture))
+    if (!frame.uploadPainted(this.element, target.texture, this.record))
       return
     list.push(this.renderOrder, this.gpu.blitLayer.get(SLOT_CANVAS), frame.full(HEADER_FLOATS, width, height) * 4, target.group)
   }
 
   dispose(): void {
     clearElementGeometry(this.canvas, this.element)
-    this.element.removeAttribute('drawable')
+    if (this.addedDrawable)
+      releaseDrawable(this.element)
     disposeElementTexture(this.target)
     this.target = null
   }

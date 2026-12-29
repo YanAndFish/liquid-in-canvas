@@ -4,7 +4,7 @@ import type { GlassOptics, StageMetrics, StageResolution } from './types'
 import { AdaptiveScale } from './adaptive.hot'
 import { CanvasOverlay } from './CanvasOverlay.hot'
 import { attr, STAGE_OVERLAY_ATTR } from './contract'
-import { clearElementGeometry, ownsElement } from './element-geometry'
+import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable } from './element-geometry'
 import { FrameProbe } from './frame-probe.hot'
 import { createElementTexture, createStageDevice, disposeElementTexture, StageGpu } from './gpu'
 import { LiquidGlassLayer } from './liquid-glass/LiquidGlassLayer'
@@ -48,6 +48,7 @@ export class CanvasStage {
   private page: ElementTexture | null = null
   private observer: ResizeObserver | null = null
   private root: HTMLElement | null = null
+  private addedDrawable = false
   private overlay: CanvasOverlay | null = null
   private glass: LiquidGlassLayer | null = null
   private metrics: StageMetrics | null = null
@@ -176,7 +177,7 @@ export class CanvasStage {
 
     this.root = root
     this.adaptiveAfter = performance.now() + ADAPTIVE_WARMUP
-    root.setAttribute('drawable', '')
+    this.addedDrawable = claimDrawable(root)
     this.canvas.addEventListener('paint', this.handlePaint)
     root.addEventListener('scroll', this.handleInvalidate, { capture: true, passive: true })
     root.addEventListener('scrollend', this.handleInvalidate, { capture: true, passive: true })
@@ -232,6 +233,8 @@ export class CanvasStage {
       root.removeEventListener('scrollend', this.handleInvalidate, { capture: true })
       root.removeEventListener('load', this.handleInvalidate, { capture: true })
       clearElementGeometry(this.canvas, root)
+      if (this.addedDrawable)
+        releaseDrawable(root)
     }
     this.videoClock.detach()
     this.frameProbe.stop()

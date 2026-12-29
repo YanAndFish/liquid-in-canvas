@@ -6,7 +6,7 @@ import type { GlassFrameHost } from './glass-frame.hot'
 import type { GlassOptions } from './options'
 import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } from './surface'
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
-import { clearElementGeometry, ownsElement, sharesCanvas } from '../element-geometry'
+import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable, sharesCanvas } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
@@ -393,9 +393,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
       const content = this.createContentTexture(size.width, size.height)
       if (!content)
         continue
-      const addedDrawable = !element.hasAttribute('drawable')
-      if (addedDrawable)
-        element.setAttribute('drawable', '')
+      const addedDrawable = claimDrawable(element)
       under.push(createUnderContent(element, content, size.width, size.height, addedDrawable))
     }
     surface.dirty = true
@@ -436,7 +434,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     if (item.placed)
       clearElementGeometry(this.canvas, item.element)
     if (item.addedDrawable)
-      item.element.removeAttribute('drawable')
+      releaseDrawable(item.element)
     disposeElementTexture(item.content)
     item.content = null
   }
@@ -522,9 +520,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     if (!host && !content)
       return
 
-    const addedDrawable = !host && !element.hasAttribute('drawable')
-    if (addedDrawable)
-      element.setAttribute('drawable', '')
+    const addedDrawable = !host && claimDrawable(element)
 
     const surface = createSurface({
       id: this.nextId++,
@@ -627,7 +623,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     if (!surface.host)
       clearElementGeometry(this.canvas, surface.element)
     if (surface.addedDrawable)
-      surface.element.removeAttribute('drawable')
+      releaseDrawable(surface.element)
     if (this.paintToggle.delete(surface.element) || surface.element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
       surface.element.style.boxShadow = ''
     if (morphing)

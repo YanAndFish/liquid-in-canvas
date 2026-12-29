@@ -11,13 +11,28 @@ export function sharesCanvas(container: Element, element: Element): boolean {
   return !owner || owner.contains(container)
 }
 
-export function isMissingPaintRecord(cause: unknown): boolean {
-  return cause instanceof DOMException
-    && cause.name === 'InvalidStateError'
-    && cause.message.includes('No cached paint record')
+const drawableClaims = new WeakMap<Element, number>()
+
+export function claimDrawable(element: Element): boolean {
+  const claims = drawableClaims.get(element) ?? 0
+  if (claims === 0 && element.hasAttribute('drawable'))
+    return false
+  drawableClaims.set(element, claims + 1)
+  element.setAttribute('drawable', '')
+  return true
+}
+
+export function releaseDrawable(element: Element): void {
+  const claims = drawableClaims.get(element) ?? 0
+  if (claims > 1) {
+    drawableClaims.set(element, claims - 1)
+    return
+  }
+  drawableClaims.delete(element)
+  element.removeAttribute('drawable')
 }
 
 export function clearElementGeometry(canvas: HTMLCanvasElement, element: Element): void {
-  if (typeof canvas.clearElementGeometry === 'function' && ownsElement(canvas, element))
+  if (typeof canvas.clearElementGeometry === 'function' && element.hasAttribute('drawable') && ownsElement(canvas, element))
     canvas.clearElementGeometry(element)
 }

@@ -37,7 +37,7 @@ function flush(): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, 0))
 }
 
-async function setup() {
+async function setup(root: HTMLElement = document.createElement('div')) {
   const canvas = document.createElement('canvas')
   Object.defineProperties(canvas, {
     clientWidth: { value: 800 },
@@ -80,7 +80,6 @@ async function setup() {
     format: 'bgra8unorm-srgb',
   })
 
-  const root = document.createElement('div')
   const page = sized(document.createElement('main'), new DOMRect(0, 0, 800, 600))
   const overlay = document.createElement('div')
   overlay.setAttribute('data-stage-overlay', '')
@@ -93,9 +92,9 @@ async function setup() {
   const stage = new CanvasStage({ canvas, onFault })
   await stage.init()
   stage.start(root)
-  const paint = () => {
+  const paint = (changedElements: Element[] = []) => {
     queue.submit.mockClear()
-    canvas.dispatchEvent(new Event('paint'))
+    canvas.dispatchEvent(Object.assign(new Event('paint'), { changedElements }))
     return queue.submit.mock.calls.length
   }
   expect(paint()).toBe(1)
@@ -187,9 +186,7 @@ describe('元素离开画布', () => {
     const element = page.firstElementChild as HTMLElement
     document.body.append(element)
     vi.mocked(canvas.updateElementGeometry).mockClear()
-    element.getClientRects = () => [
-      new DOMRect(300, 300, 160, 60),
-    ] as unknown as DOMRectList
+    Object.defineProperty(element, 'offsetLeft', { value: 300, configurable: true })
     expect(paint()).toBe(1)
     await flush()
     expect(paint()).toBe(1)
@@ -310,9 +307,7 @@ describe('元素离开画布', () => {
     page.append(inner)
     await flush()
     inner.append(element)
-    element.getClientRects = () => [
-      new DOMRect(300, 300, 160, 60),
-    ] as unknown as DOMRectList
+    Object.defineProperty(element, 'offsetLeft', { value: 300, configurable: true })
     vi.mocked(canvas.updateElementGeometry).mockClear()
     if (observed)
       await flush()
@@ -365,17 +360,60 @@ describe('元素离开画布', () => {
     stage.dispose()
   })
 
-  it('根元素还没有绘制记录时跳过这一帧，不请求重绘，有记录后恢复', async () => {
+  it('根元素隐藏时跳过绘制，不请求重绘，也不报告故障，恢复后继续', async () => {
     const { canvas, root, stage, onFault, paint, failures } = await setup()
     failures.set(root, unpainted())
+    root.checkVisibility = () => false
     vi.mocked(canvas.requestPaint).mockClear()
-    expect(paint()).toBe(0)
-    expect(paint()).toBe(0)
+    for (let i = 0; i < 40; i++)
+      expect(paint()).toBe(0)
     expect(canvas.requestPaint).not.toHaveBeenCalled()
     failures.delete(root)
+    root.checkVisibility = () => true
     expect(paint()).toBe(1)
     expect(onFault).not.toHaveBeenCalled()
     stage.dispose()
+  })
+
+  it('根元素刚放回、还没有绘制记录时请求下一帧，有记录后恢复', async () => {
+    const { canvas, root, stage, onFault, paint, failures } = await setup()
+    for (let round = 0; round < 10; round++) {
+      failures.set(root, unpainted())
+      vi.mocked(canvas.requestPaint).mockClear()
+      expect(paint()).toBe(0)
+      expect(paint()).toBe(0)
+      expect(canvas.requestPaint).toHaveBeenCalledTimes(2)
+      failures.delete(root)
+      expect(paint()).toBe(1)
+    }
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it.each(['root', 'overlay'] as const)('可见的元素一直没有绘制记录时报告故障（%s）', async (target) => {
+    const context = await setup()
+    context.overlay.append(document.createElement('span'))
+    const failure = unpainted()
+    context.failures.set(context[target], failure)
+    for (let i = 0; i < 40; i++)
+      context.paint()
+    expect(context.onFault).toHaveBeenCalledExactlyOnceWith(failure)
+    context.stage.dispose()
+  })
+
+  it.each([
+    ['根元素', 'root'],
+    ['前景层', 'overlay'],
+  ] as const)('%s为 display: contents 时没有盒子，立即报告故障', async (_, target) => {
+    const context = await setup()
+    context.overlay.append(document.createElement('span'))
+    context[target].style.display = 'contents'
+    context[target].checkVisibility = () => false
+    const failure = unpainted()
+    context.failures.set(context[target], failure)
+    context.paint()
+    expect(context.onFault).toHaveBeenCalledExactlyOnceWith(failure)
+    context.stage.dispose()
   })
 
   it.each([
@@ -506,5 +544,95 @@ describe('元素离开画布', () => {
     expect(() => stage.dispose()).not.toThrow()
     expect(page.querySelector('[drawable]')).toBeNull()
     expect(overlay.hasAttribute('drawable')).toBe(false)
+  })
+})
+
+describe('两个舞台之间移动', () => {
+  it.each([
+    ['后创建的舞台移到先创建的舞台', 1, 0],
+    ['先创建的舞台移到后创建的舞台', 0, 1],
+  ])('玻璃从%s后正常显示，移走后去掉 drawable', async (_, from, to) => {
+    const stages = [await setup(), await setup()]
+    const source = stages[from]!
+    const target = stages[to]!
+    const element = source.page.firstElementChild as HTMLElement
+    target.page.append(element)
+    await flush()
+    expect(element.hasAttribute('drawable')).toBe(true)
+    target.uploads.length = 0
+    Object.defineProperty(element, 'offsetLeft', { value: 300, configurable: true })
+    vi.mocked(target.canvas.updateElementGeometry).mockClear()
+    expect(target.paint()).toBe(1)
+    expect(target.canvas.updateElementGeometry).toHaveBeenCalledWith(element, expect.anything())
+    expect(target.paint([element])).toBe(1)
+    expect(target.uploads).toContain(element)
+    expect(source.paint()).toBe(1)
+
+    element.remove()
+    await flush()
+    expect(element.hasAttribute('drawable')).toBe(false)
+    for (const { stage, onFault } of stages) {
+      expect(onFault).not.toHaveBeenCalled()
+      stage.dispose()
+    }
+  })
+
+  it('玻璃之下的元素移到先创建的舞台后仍然单独绘制', async () => {
+    const first = await setup()
+    const second = await setup()
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    second.page.firstElementChild!.append(picture)
+    await flush()
+    second.paint()
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    first.page.firstElementChild!.append(picture)
+    await flush()
+    first.paint()
+    second.paint()
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    expect(first.onFault).not.toHaveBeenCalled()
+    expect(second.onFault).not.toHaveBeenCalled()
+    first.stage.dispose()
+    second.stage.dispose()
+    expect(picture.hasAttribute('drawable')).toBe(false)
+  })
+
+  it('把另一个舞台里玻璃之下的元素作为根元素启动舞台，前一个舞台释放它时保留 drawable', async () => {
+    const outer = await setup()
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    outer.page.firstElementChild!.append(picture)
+    await flush()
+    outer.paint()
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    const inner = await setup(picture)
+    await flush()
+    expect(outer.paint()).toBe(1)
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    expect(inner.paint()).toBe(1)
+    expect(outer.onFault).not.toHaveBeenCalled()
+    expect(inner.onFault).not.toHaveBeenCalled()
+    inner.stage.dispose()
+    outer.stage.dispose()
+  })
+
+  it('页面自己写的 drawable 在注销后保留', async () => {
+    const { page, stage } = await setup()
+    const element = glass()
+    element.setAttribute('drawable', '')
+    page.append(element)
+    await flush()
+    element.remove()
+    await flush()
+    expect(element.hasAttribute('drawable')).toBe(true)
+    stage.dispose()
+  })
+
+  it('drawable 被页面去掉后仍然可以销毁舞台', async () => {
+    const { root, overlay, page, stage } = await setup()
+    for (const element of [root, overlay, ...page.children])
+      element.removeAttribute('drawable')
+    expect(() => stage.dispose()).not.toThrow()
   })
 })
