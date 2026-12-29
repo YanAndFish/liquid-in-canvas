@@ -3,12 +3,17 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '@/App.vue'
 import { useLocale } from '@/composables/useLocale'
+import { useTheme } from '@/composables/useTheme'
 import { routes } from '@/router/routes'
 import { CART_KEY, createCartStore } from '@/stores/cart'
 
 const { setLocale } = useLocale()
+const { theme } = useTheme()
 
-beforeEach(() => setLocale('en'))
+beforeEach(() => {
+  setLocale('en')
+  theme.value = 'dark'
+})
 
 async function mountApp(path = '/') {
   const router = createRouter({
