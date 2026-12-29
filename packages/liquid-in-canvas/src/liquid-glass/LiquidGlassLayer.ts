@@ -667,15 +667,19 @@ export class LiquidGlassLayer implements GlassFrameHost {
     const host = outer
       ? this.byElement.get(outer)
       : null
-    if (host === undefined) {
-      if (surface.host && this.byElement.get(surface.host.element) !== surface.host)
-        this.unregister(surface, false)
+    const stale = surface.host !== null
+      && (this.byElement.get(surface.host.element) !== surface.host || !surface.host.element.contains(element))
+    if (host?.host || (host === undefined && stale)) {
+      this.unregister(surface, false)
       return
     }
-    if (host?.host)
-      this.unregister(surface, false)
-    else if (host !== surface.host)
+    if (host !== undefined && host !== surface.host)
       this.rehost(surface, host)
+    const anchor = this.resolveAnchor(element, surface.options)
+    if (anchor !== surface.anchor) {
+      surface.anchor = anchor
+      surface.snapFlow = true
+    }
   }
 
   private rehost(surface: GlassSurface, host: GlassSurface | null): void {
@@ -708,11 +712,6 @@ export class LiquidGlassLayer implements GlassFrameHost {
     surface.sizeDirty = false
     surface.dirty = true
     surface.settleFrames = 4
-    const anchor = this.resolveAnchor(element, surface.options)
-    if (anchor !== surface.anchor) {
-      surface.anchor = anchor
-      surface.snapFlow = true
-    }
     this.onInvalidate()
   }
 
@@ -1043,6 +1042,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private handleMutations(records: MutationRecord[]): void {
     let invalidated = false
     const exposed: HTMLElement[] = []
+    const moved = new Set<Node>()
     for (const record of records) {
       if (record.type !== 'attributes' || record.attributeName !== 'style' || !this.byElement.has(record.target as HTMLElement))
         this.mutationTime = performance.now()
@@ -1059,8 +1059,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
               this.unregister(surface)
             else
               this.stopWaiting(target)
-            exposed.push(target)
           }
+          exposed.push(target)
           invalidated = true
           continue
         }
@@ -1089,12 +1089,16 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
       if (record.type === 'childList') {
         for (const node of record.removedNodes) {
-          if (node instanceof HTMLElement)
+          if (!(node instanceof HTMLElement))
+            continue
+          if (sharesCanvas(this.root, node))
+            moved.add(node)
+          else
             this.unregisterWithin(node)
         }
         for (const node of record.addedNodes) {
           if (node instanceof HTMLElement)
-            this.registerWithin(node)
+            this.placeWithin(node, moved, exposed)
         }
         const surface = this.surfaceOwner(record.target as HTMLElement)
         if (surface) {
@@ -1129,9 +1133,31 @@ export class LiquidGlassLayer implements GlassFrameHost {
       this.register(element)
   }
 
+  private placeWithin(node: HTMLElement, moved: ReadonlySet<Node>, exposed: HTMLElement[]): void {
+    const elements = [
+      ...node.querySelectorAll<HTMLElement>(GLASS_SELECTOR),
+    ]
+    if (node.matches(GLASS_SELECTOR))
+      elements.unshift(node)
+    for (const element of elements) {
+      const surface = this.byElement.get(element)
+      if (surface)
+        this.settle(surface)
+      else if (this.movedWithin(element, node, moved))
+        exposed.push(element)
+      else
+        this.register(element)
+    }
+  }
+
+  private movedWithin(element: HTMLElement, node: HTMLElement, moved: ReadonlySet<Node>): boolean {
+    let current: HTMLElement | null = element
+    while (current && current !== node && !moved.has(current))
+      current = current.parentElement
+    return current !== null && moved.has(current)
+  }
+
   private unregisterWithin(node: HTMLElement): void {
-    if (sharesCanvas(this.root, node))
-      return
     for (const surface of [...this.surfaces]) {
       if (node.contains(surface.element))
         this.unregister(surface)
