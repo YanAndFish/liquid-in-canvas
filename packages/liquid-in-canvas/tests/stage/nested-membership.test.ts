@@ -661,4 +661,150 @@ describe('玻璃的嵌套关系变化', () => {
     expect(picture.hasAttribute('drawable')).toBe(true)
     layer.dispose()
   })
+
+  function chain() {
+    const source = glass({ 'data-glass-morph': 'source' })
+    const outer = glass()
+    const middle = glass()
+    const deep = glass({ 'data-glass-morph': 'deep', 'data-glass-morph-from': 'source' })
+    outer.append(middle)
+    middle.append(deep)
+    return { source, outer, middle, deep }
+  }
+
+  it.each([
+    ['先移进去', false],
+    ['先加属性', true],
+  ])('把没有注册的玻璃移进新成为玻璃的元素里时，那个元素照常分裂或接手（%s）', async (_, first) => {
+    for (const name of ['source', 'target']) {
+      const { source, outer, deep } = chain()
+      source.setAttribute('data-glass-morph', name)
+      const target = sized()
+      target.setAttribute('data-glass-morph', 'target')
+      target.setAttribute('data-glass-morph-from', 'source')
+      const { layer, paint, surfaceOf, hosts } = setup(source, outer, target)
+      const on = (): void => target.setAttribute('data-liquid-glass', '')
+      if (first)
+        on()
+      target.append(deep)
+      if (!first)
+        on()
+      if (name === 'target')
+        source.remove()
+      await flush()
+      expect(hosts(target, deep)).toEqual([null, target])
+      expect(surfaceOf(target)!.pending).toBe(true)
+      paint()
+      expect(layer.fading).toHaveLength(0)
+      expect(surfaceOf(target)!.partner?.element).toBe(name === 'source'
+        ? source
+        : undefined)
+      expect(surfaceOf(deep)!.partner).toBeNull()
+      layer.dispose()
+      document.body.replaceChildren()
+    }
+  })
+
+  type Chain = ReturnType<typeof chain> & { root: HTMLElement, added: HTMLElement }
+  const insert = ({ deep, added }: Chain): void => deep.append(added)
+  const expose = ({ outer }: Chain): void => outer.removeAttribute('data-liquid-glass')
+  const exposeBoth = ({ outer, middle }: Chain): void => {
+    outer.removeAttribute('data-liquid-glass')
+    middle.removeAttribute('data-liquid-glass')
+  }
+  const move = ({ root, deep }: Chain): void => root.append(deep)
+  const touch = ({ deep }: Chain): void => deep.classList.add('active')
+
+  it.each<[string, ((context: Chain) => void)[], boolean]>([
+    [
+      '补注册与插入',
+      [expose, insert],
+      false,
+    ],
+    [
+      '移动与插入',
+      [move, insert],
+      true,
+    ],
+    [
+      '补注册与改属性',
+      [exposeBoth, touch],
+      false,
+    ],
+    [
+      '移动与改属性',
+      [move, touch],
+      false,
+    ],
+  ])('补注册或移动的玻璃在同一批里有%s时也直接到位，与顺序无关', async (_, steps, splits) => {
+    for (const order of [
+      steps,
+      [...steps].reverse(),
+    ]) {
+      const elements = chain()
+      const added = glass({ 'data-glass-morph-from': 'source' })
+      const { root, layer, paint, surfaceOf } = setup(elements.source, elements.outer)
+      for (const step of order)
+        step({ ...elements, root, added })
+      await flush()
+      paint()
+      const surface = surfaceOf(elements.deep)!
+      expect(surface.partner).toBeNull()
+      expect(surface.flow!.active).toBe(false)
+      if (splits)
+        expect(surfaceOf(added)!.partner?.element).toBe(elements.source)
+      layer.dispose()
+      document.body.replaceChildren()
+    }
+  })
+
+  it.each([
+    ['先放进容器', false],
+    ['先插入容器', true],
+  ])('把没有注册的玻璃移进新建的容器时直接到位，容器里新建的玻璃照常分裂（%s）', async (_, first) => {
+    const { source, outer, deep } = chain()
+    const { root, layer, paint, surfaceOf } = setup(source, outer)
+    const container = sized()
+    const added = glass({ 'data-glass-morph-from': 'source' })
+    if (first)
+      root.append(container)
+    container.append(deep, added)
+    if (!first)
+      root.append(container)
+    await flush()
+    paint()
+    expect(surfaceOf(deep)!.partner).toBeNull()
+    expect(surfaceOf(added)!.partner?.element).toBe(source)
+    layer.dispose()
+  })
+
+  it.each([
+    ['嵌套过深', true],
+    ['没有尺寸', false],
+  ])('独立玻璃移进%s的玻璃而注销时，原处不留淡出的画面', async (_, tooDeep) => {
+    const outer = glass()
+    const target = glass()
+    if (tooDeep)
+      outer.append(target)
+    else
+      Object.defineProperty(target, 'offsetWidth', { value: 0, configurable: true })
+    const container = tooDeep
+      ? glass()
+      : target
+    target.append(...(tooDeep
+      ? [container]
+      : []))
+    const element = glass({ 'data-glass-fade': '' })
+    const { layer, surfaceOf, hosts } = setup(...(tooDeep
+      ? [outer]
+      : [target]), element)
+    const surface = surfaceOf(element)!
+    expect(surface.visible).toBe(true)
+    container.append(element)
+    await flush()
+    expect(hosts(element)).toEqual([undefined])
+    expect(layer.fading).toHaveLength(0)
+    expect(surface.content).toBeNull()
+    layer.dispose()
+  })
 })

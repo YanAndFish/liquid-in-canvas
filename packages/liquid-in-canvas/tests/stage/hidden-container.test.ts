@@ -557,13 +557,22 @@ describe('等待注册的玻璃与嵌套关系的变化', () => {
     layer.dispose()
   })
 
-  it('等待中的外层在顶层里不再是玻璃，内层继续等待，离开顶层后注册', async () => {
+  it.each([
+    ['容器在页面里', false],
+    ['容器在另一块玻璃里', true],
+  ])('等待中的外层在顶层里不再是玻璃，里面各层继续等待，离开顶层后注册（%s）', async (_, nested) => {
     const { root, layer, paint, registered } = setup()
-    const inner = glass()
     const outer = glass()
-    outer.append(inner)
+    const middle = glass()
+    const inner = glass()
+    outer.append(middle)
+    middle.append(inner)
     const container = hiddenContainer(outer)
-    root.append(container)
+    const parent = nested
+      ? glass()
+      : sized()
+    parent.append(container)
+    root.append(parent)
     layer.start()
     topLayer.add(container)
     container.style.display = 'block'
@@ -572,10 +581,11 @@ describe('等待注册的玻璃与嵌套关系的变化', () => {
     await flush()
     LayoutResizeObserver.layout()
     paint()
-    expect(registered(inner)).toBe(false)
+    expect([middle, inner].map(registered)).toEqual([false, false])
     topLayer.delete(container)
     paint()
-    expect(registered(inner)).toBe(true)
+    expect([middle, inner].map(registered)).toEqual([true, !nested])
+    expect(LayoutResizeObserver.watches(inner)).toBe(false)
     layer.dispose()
   })
 
@@ -615,6 +625,62 @@ describe('等待注册的玻璃与嵌套关系的变化', () => {
     expect(layer.surfaces.map(surface => surface.element)).toEqual([source, to, other])
     expect(layer.surfaces[1]!.outgoing).not.toBeNull()
     expect(partners(layer)).toEqual([undefined, undefined, undefined])
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '移到可见的地方',
+      (outer: HTMLElement) => outer.parentElement!.after(outer),
+    ],
+    [
+      '由容器显示',
+      (outer: HTMLElement) => {
+        outer.parentElement!.style.display = 'block'
+      },
+    ],
+  ])('等待中的外层%s时，里面的玻璃接手同时移除的同名玻璃，不分裂', async (_, show) => {
+    const { root, layer, paint } = setup()
+    const from = named('x')
+    const inner = named('x')
+    const other = named('other', 'source')
+    const outer = glass()
+    outer.append(inner, other)
+    root.append(named('source'), from, hiddenContainer(outer))
+    layer.start()
+    paint()
+    from.remove()
+    show(outer)
+    await flush()
+    LayoutResizeObserver.layout()
+    const surfaceOf = (element: HTMLElement) => layer.surfaces.find(surface => surface.element === element)!
+    expect(surfaceOf(inner).pending).toBe(true)
+    paint()
+    expect(layer.fading).toHaveLength(0)
+    expect(surfaceOf(other).partner).toBeNull()
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '插入新的玻璃',
+      (outer: HTMLElement) => outer.append(glass()),
+    ],
+    [
+      '其中一块的属性变化',
+      (outer: HTMLElement) => outer.lastElementChild!.classList.add('open'),
+    ],
+  ])('等待中的外层显示时，因%s而注册，里面的玻璃全部注册', async (_, change) => {
+    const { root, layer, registered } = setup()
+    const outer = glass()
+    outer.append(glass(), glass())
+    const container = hiddenContainer(outer)
+    root.append(container)
+    layer.start()
+    container.style.display = 'block'
+    change(outer)
+    await flush()
+    expect([outer, ...outer.children].every(element => registered(element as HTMLElement))).toBe(true)
     layer.dispose()
   })
 
@@ -818,14 +884,18 @@ describe('浏览器顶层里的玻璃', () => {
 
   it.each([
     [
-      '自身',
-      (element: HTMLElement) => element,
+      '自身的属性',
+      (element: HTMLElement) => element.classList.add('hover'),
     ],
     [
-      '内部元素',
-      (element: HTMLElement) => element.firstElementChild!,
+      '自身的玻璃标记',
+      (element: HTMLElement) => element.setAttribute('data-liquid-glass', 'on'),
     ],
-  ])('等待期间%s的属性变化时注册，不再等待，移除后停止观察', async (_, target) => {
+    [
+      '内部元素的属性',
+      (element: HTMLElement) => element.firstElementChild!.classList.add('hover'),
+    ],
+  ])('等待期间%s变化时注册，不再等待，移除后停止观察', async (_, change) => {
     const { layer, element, paint, registered, open } = popover()
     const child = glass()
     element.append(document.createElement('span'), child)
@@ -834,7 +904,7 @@ describe('浏览器顶层里的玻璃', () => {
     await flush()
     LayoutResizeObserver.layout()
     expect(registered(element)).toBe(false)
-    target(element).classList.add('hover')
+    change(element)
     await flush()
     expect([element, child].map(registered)).toEqual([true, true])
     expect(LayoutResizeObserver.layout()).toBe(0)
