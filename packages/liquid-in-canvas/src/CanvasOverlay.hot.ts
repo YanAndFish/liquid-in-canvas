@@ -1,6 +1,7 @@
 import type { DrawList } from './frame.hot'
 import type { ElementTexture, StageGpu } from './gpu'
 import { STAGE_OVERLAY_ATTR } from './contract'
+import { clearElementGeometry } from './element-geometry'
 import { HEADER_FLOATS } from './frame'
 import { createElementTexture, disposeElementTexture, SLOT_CANVAS } from './gpu'
 import { GLASS_LAYER_RANGE, OVERLAY_TOP_LAYER, overlayRenderOrder } from './render-order'
@@ -33,7 +34,7 @@ export class CanvasOverlay {
   }
 
   sync(list: DrawList): void {
-    if (this.element.childElementCount === 0)
+    if (this.element.childElementCount === 0 || !this.canvas.contains(this.element))
       return
     const { width, height } = this.canvas
     let target = this.target
@@ -48,7 +49,7 @@ export class CanvasOverlay {
   }
 
   dispose(): void {
-    this.canvas.clearElementGeometry(this.element)
+    clearElementGeometry(this.canvas, this.element)
     this.element.removeAttribute('drawable')
     disposeElementTexture(this.target)
     this.target = null

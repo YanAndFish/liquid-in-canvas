@@ -85,6 +85,10 @@ src/tuner/, tuner.ts    调参面板（原生 DOM），经 liquid-in-canvas/tune
 7. **前景**（`CanvasOverlay`）：`[data-stage-overlay]` 单独上传，画在低层玻璃之上。
 8. **画布遍**：页面快照、前景、体积与玻璃内容按绘制顺序画进画布。
 
+**元素离开画布**：玻璃以是否仍在根元素里为准，移除或移到根元素之外都会注销。通常由 `MutationObserver` 的回调注销；绘制先于回调时，`GlassFrame.sync()` 在测量之前调用 `prune()` 补上。前景层离开画布期间不上传，放回后恢复。
+
+Chrome 159 起，`updateElementGeometry()` 与 `clearElementGeometry()` 只接受最近的 `<canvas>` 祖先是这块画布、且仍在文档里的元素，否则抛出 `InvalidStateError`；在 `paint` 里抛出会让舞台停止绘制并调用 `onFault`。清除几何统一经过 `element-geometry.ts` 的 `clearElementGeometry()`，元素已离开画布时跳过。浏览器会保留离开元素上的旧几何，但它只在元素带有 `drawable` 且位于画布里时生效：注销时会去掉舞台加上的 `drawable`，重新注册时写入新的几何，所以不需要补清除。
+
 ### GPU 结构
 
 渲染器直接使用 WebGPU，不经过通用的场景图。所有绘制都是“一个矩形 + 一段 uniform”，`gpu.ts` 围绕这一点组织：

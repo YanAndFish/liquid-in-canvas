@@ -209,7 +209,7 @@ export class GlassFrame {
     if (viewWidth < 1 || viewHeight < 1)
       return false
     for (let i = 0; i < surfaces.length; i++) {
-      if (!surfaces[i]!.element.isConnected) {
+      if (!this.root.contains(surfaces[i]!.element)) {
         host.prune()
         break
       }

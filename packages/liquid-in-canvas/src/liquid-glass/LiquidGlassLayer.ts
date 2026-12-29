@@ -6,6 +6,7 @@ import type { GlassFrameHost } from './glass-frame.hot'
 import type { GlassOptions } from './options'
 import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } from './surface'
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
+import { clearElementGeometry } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
@@ -328,7 +329,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
   prune(): void {
     for (const surface of [...this.surfaces]) {
-      if (!surface.element.isConnected)
+      if (!this.root.contains(surface.element))
         this.unregister(surface)
     }
   }
@@ -427,8 +428,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private releaseUnder(item: UnderContent): void {
-    if (typeof this.canvas.clearElementGeometry === 'function' && item.placed)
-      this.canvas.clearElementGeometry(item.element)
+    if (item.placed)
+      clearElementGeometry(this.canvas, item.element)
     if (item.addedDrawable)
       item.element.removeAttribute('drawable')
     disposeElementTexture(item.content)
@@ -612,8 +613,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
     for (const item of surface.under)
       this.releaseUnder(item)
     surface.under.length = 0
-    if (!surface.host && typeof this.canvas.clearElementGeometry === 'function')
-      this.canvas.clearElementGeometry(surface.element)
+    if (!surface.host)
+      clearElementGeometry(this.canvas, surface.element)
     if (surface.addedDrawable)
       surface.element.removeAttribute('drawable')
     if (this.paintToggle.delete(surface.element) || surface.element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
@@ -998,7 +999,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private unregisterWithin(node: HTMLElement): void {
-    if (node.isConnected)
+    if (this.root.contains(node))
       return
     for (const surface of [...this.surfaces]) {
       if (node.contains(surface.element))

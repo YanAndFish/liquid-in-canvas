@@ -4,6 +4,7 @@ import type { GlassOptics, StageMetrics, StageResolution } from './types'
 import { AdaptiveScale } from './adaptive.hot'
 import { CanvasOverlay } from './CanvasOverlay.hot'
 import { attr, STAGE_OVERLAY_ATTR } from './contract'
+import { clearElementGeometry } from './element-geometry'
 import { FrameProbe } from './frame-probe.hot'
 import { createElementTexture, createStageDevice, disposeElementTexture, StageGpu } from './gpu'
 import { LiquidGlassLayer } from './liquid-glass/LiquidGlassLayer'
@@ -230,7 +231,7 @@ export class CanvasStage {
       root.removeEventListener('scroll', this.handleInvalidate, { capture: true })
       root.removeEventListener('scrollend', this.handleInvalidate, { capture: true })
       root.removeEventListener('load', this.handleInvalidate, { capture: true })
-      this.canvas.clearElementGeometry(root)
+      clearElementGeometry(this.canvas, root)
     }
     this.videoClock.detach()
     this.frameProbe.stop()
