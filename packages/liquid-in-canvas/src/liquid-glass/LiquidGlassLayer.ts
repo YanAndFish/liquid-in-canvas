@@ -525,8 +525,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly reveal = (element: HTMLElement): void => {
     if (!element.offsetWidth || !element.offsetHeight || inTopLayer(this.canvas, element))
       return
-    this.quiet = this.rescan
-    this.revealing = true
+    this.registerLate(element, this.rescan)
+  }
+
+  private registerLate(element: HTMLElement, quiet: boolean): void {
+    this.quiet = quiet
+    this.revealing = this.waiting.has(element)
     try {
       this.registerWithin(element)
     }
@@ -1017,8 +1021,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
         else {
           const glass = target.closest<HTMLElement>(GLASS_SELECTOR)
-          if (glass && !this.byElement.has(glass) && (!this.waiting.has(glass) || inTopLayer(this.canvas, glass)))
-            this.registerWithin(glass)
+          if (glass && !this.byElement.has(glass))
+            this.registerLate(glass, false)
         }
         continue
       }

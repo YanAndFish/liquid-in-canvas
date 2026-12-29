@@ -273,6 +273,29 @@ describe('隐藏容器里的玻璃', () => {
     layer.dispose()
   })
 
+  it('同一任务里显示来源并插入从它分裂的玻璃，两者在第一帧相连', async () => {
+    const { root, layer, paint, registered } = setup()
+    const source = glass()
+    source.setAttribute('data-glass-morph', 'source')
+    source.style.display = 'none'
+    root.append(source)
+    layer.start()
+    LayoutResizeObserver.layout()
+    paint()
+    source.style.display = ''
+    const element = glass()
+    element.setAttribute('data-glass-morph-from', 'source')
+    root.append(element)
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([source, element].map(registered)).toEqual([true, true])
+    const surface = layer.surfaces.find(item => item.element === element)!
+    expect(surface.partner?.element).toBe(source)
+    expect(surface.volume.linkFusion).toBeGreaterThan(0)
+    layer.dispose()
+  })
+
   it('resizeObserver 不报告的行内玻璃在显示后的第一帧注册', () => {
     const { root, layer, paint, registered } = setup()
     const element = glass('span')
@@ -322,6 +345,26 @@ describe('隐藏容器里的玻璃', () => {
     container.style.display = 'block'
     LayoutResizeObserver.layout()
     expect([outer, inner].map(registered)).toEqual([false, true])
+    layer.dispose()
+  })
+
+  it('自身的内联样式显示的玻璃直接到位，不从来源分裂', async () => {
+    const { root, layer, paint, registered } = setup()
+    const source = glass()
+    source.setAttribute('data-glass-morph', 'source')
+    const element = glass()
+    element.setAttribute('data-glass-morph-from', 'source')
+    element.style.display = 'none'
+    root.append(source, element)
+    layer.start()
+    LayoutResizeObserver.layout()
+    paint()
+    element.style.display = ''
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect(registered(element)).toBe(true)
+    expect(layer.surfaces.every(surface => surface.partner === null)).toBe(true)
     layer.dispose()
   })
 
@@ -551,6 +594,23 @@ describe('浏览器顶层里的玻璃', () => {
     await flush()
     expect(registered(element)).toBe(true)
     expect(element.hasAttribute('drawable')).toBe(true)
+    layer.dispose()
+  })
+
+  it('进入顶层之前已由自身的属性显示时注册', async () => {
+    const { root, layer, registered } = setup()
+    const element = glass()
+    element.style.display = 'none'
+    const container = sized()
+    container.append(element)
+    root.append(container)
+    layer.start()
+    LayoutResizeObserver.layout()
+    element.style.display = ''
+    await Promise.resolve()
+    topLayer.add(container)
+    LayoutResizeObserver.layout()
+    expect(registered(element)).toBe(true)
     layer.dispose()
   })
 
