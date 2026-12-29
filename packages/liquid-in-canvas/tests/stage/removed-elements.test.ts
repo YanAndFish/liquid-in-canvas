@@ -560,6 +560,39 @@ describe('元素离开画布', () => {
     stage.dispose()
   })
 
+  it('玻璃在浏览器顶层期间不为玻璃之下的元素反复请求重绘，退出后恢复上传', async () => {
+    vi.useFakeTimers()
+    const { canvas, page, stage, onFault, paint, failures, uploads } = await setup()
+    const host = page.firstElementChild!
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    host.append(picture)
+    await vi.advanceTimersByTimeAsync(0)
+    paint([...page.children])
+    setTopLayer(host, true)
+    failures.set(host, unpainted()).set(picture, unpainted())
+    paint([picture])
+    await vi.advanceTimersByTimeAsync(3000)
+    for (let i = 0; i < 5; i++) {
+      paint()
+      vi.mocked(canvas.requestPaint).mockClear()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(canvas.requestPaint).not.toHaveBeenCalled()
+    }
+
+    setTopLayer(host, false)
+    paint()
+    vi.mocked(canvas.requestPaint).mockClear()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(canvas.requestPaint).toHaveBeenCalled()
+    failures.clear()
+    uploads.length = 0
+    expect(paint()).toBe(1)
+    expect(uploads).toContain(picture)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
   it('根元素隐藏期间添加的玻璃没有尺寸，恢复后的第一帧注册', async () => {
     const { root, page, stage, onFault, paint, failures } = await setup()
     failures.set(root, unpainted())
