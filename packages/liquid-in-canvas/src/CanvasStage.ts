@@ -4,6 +4,7 @@ import type { GlassOptics, StageMetrics, StageResolution } from './types'
 import { AdaptiveScale } from './adaptive.hot'
 import { CanvasOverlay } from './CanvasOverlay.hot'
 import { attr, STAGE_OVERLAY_ATTR } from './contract'
+import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable } from './element-geometry'
 import { FrameProbe } from './frame-probe.hot'
 import { createElementTexture, createStageDevice, disposeElementTexture, StageGpu } from './gpu'
 import { LiquidGlassLayer } from './liquid-glass/LiquidGlassLayer'
@@ -47,6 +48,7 @@ export class CanvasStage {
   private page: ElementTexture | null = null
   private observer: ResizeObserver | null = null
   private root: HTMLElement | null = null
+  private addedDrawable = false
   private overlay: CanvasOverlay | null = null
   private glass: LiquidGlassLayer | null = null
   private metrics: StageMetrics | null = null
@@ -175,7 +177,7 @@ export class CanvasStage {
 
     this.root = root
     this.adaptiveAfter = performance.now() + ADAPTIVE_WARMUP
-    root.setAttribute('drawable', '')
+    this.addedDrawable = claimDrawable(root)
     this.canvas.addEventListener('paint', this.handlePaint)
     root.addEventListener('scroll', this.handleInvalidate, { capture: true, passive: true })
     root.addEventListener('scrollend', this.handleInvalidate, { capture: true, passive: true })
@@ -230,7 +232,9 @@ export class CanvasStage {
       root.removeEventListener('scroll', this.handleInvalidate, { capture: true })
       root.removeEventListener('scrollend', this.handleInvalidate, { capture: true })
       root.removeEventListener('load', this.handleInvalidate, { capture: true })
-      this.canvas.clearElementGeometry(root)
+      clearElementGeometry(this.canvas, root)
+      if (this.addedDrawable)
+        releaseDrawable(root)
     }
     this.videoClock.detach()
     this.frameProbe.stop()
@@ -272,7 +276,8 @@ export class CanvasStage {
   }
 
   private draw(event?: Event): void {
-    if (this.failed || this.disposed)
+    const root = this.root
+    if (this.failed || this.disposed || !root || !ownsElement(this.canvas, root))
       return
 
     const now = performance.now()
@@ -282,7 +287,7 @@ export class CanvasStage {
       if (gpu.span.take())
         this.adaptive.gpuSpan(gpu.span.ms)
     }
-    if (this.root && this.resolution.adaptive) {
+    if (this.resolution.adaptive) {
       const continuous = this.frameProbe.mark()
       if (now >= this.adaptiveAfter && this.adaptive.sample(now, continuous)) {
         this.glass?.setOptics(this.effectiveOptics())
@@ -296,8 +301,7 @@ export class CanvasStage {
 
     const frame = this.frame
     const page = this.page
-    const root = this.root
-    if (!frame || !page || !root)
+    if (!frame || !page)
       return
 
     try {

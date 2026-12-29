@@ -7,6 +7,7 @@ import { CONTENT_FLOATS, createContentShader } from '../../src/liquid-glass/cont
 import { LiquidGlassLayer } from '../../src/liquid-glass/LiquidGlassLayer'
 import { VOLUME_GROUP_FLOATS, VOLUME_MEMBER_FLOATS } from '../../src/liquid-glass/volume-shader'
 import { writeVolumeGroup } from '../../src/liquid-glass/VolumeGroups.hot'
+import { installElementGeometry } from '../helpers/element-geometry'
 import { createFakeGpu } from '../helpers/fake-gpu'
 
 function setup(height = 60) {
@@ -46,9 +47,7 @@ function setup(height = 60) {
   element.getClientRects = () => [
     new DOMRect(100, top, 160, height),
   ] as unknown as DOMRectList
-  canvas.updateElementGeometry = vi.fn()
-  canvas.clearElementGeometry = vi.fn()
-  canvas.getElementImageDefaultSize = () => ({ width: 160, height })
+  installElementGeometry(canvas, { width: 160, height })
   const { gpu, queue } = createFakeGpu()
   const upload = queue.drawElementImageToTexture
   const backdrop = createElementTexture(gpu, 800, 600)

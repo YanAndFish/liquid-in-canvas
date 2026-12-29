@@ -8,6 +8,7 @@ import type { VolumeSurface } from './fusion.hot'
 import type { ElementBox, GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } from './surface'
 import type { VolumeGroupPlan, VolumeShading } from './VolumeGroups.hot'
 import { attr, GLASS_CLIP_ATTR, GLASS_FADE_ATTR, GLASS_MODAL_ATTR } from '../contract'
+import { sharesCanvas } from '../element-geometry'
 import { glassContentRenderOrder, glassUnderRenderOrder } from '../render-order'
 import { advanceSpring } from '../shared/spring.hot'
 import { BackdropBlur } from './blur.hot'
@@ -209,7 +210,7 @@ export class GlassFrame {
     if (viewWidth < 1 || viewHeight < 1)
       return false
     for (let i = 0; i < surfaces.length; i++) {
-      if (!surfaces[i]!.element.isConnected) {
+      if (!sharesCanvas(this.root, surfaces[i]!.element)) {
         host.prune()
         break
       }
@@ -1064,7 +1065,7 @@ export class GlassFrame {
   private measureUnder(surface: GlassSurface, item: UnderContent, changed: readonly Element[], visible: boolean): void {
     const element = item.element
     item.visible = false
-    if (!visible || !this.shown(element))
+    if (!visible || !sharesCanvas(surface.element, element) || !this.shown(element))
       return
     const rect = item.rect
     const width = element.offsetWidth

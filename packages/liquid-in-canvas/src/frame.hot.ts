@@ -1,6 +1,7 @@
 import type { DrawItem, UniformBinding } from './frame'
 import type { PassTimer } from './gpu'
 import type { GpuSpan } from './gpu-span.hot'
+import type { PaintRecordWatch } from './paint-record'
 import { CLEAR_BLACK, createDrawItem, createFieldAttachments, createUniformBinding, growFloat32, UNIFORM_ALIGN_FLOATS, UNIFORM_WINDOW } from './frame'
 
 export class DrawList {
@@ -208,6 +209,18 @@ export class FrameEncoder {
     this.uploadSize.width = texture.width
     this.uploadSize.height = texture.height
     this.device.queue.drawElementImageToTexture(this.uploadSource, this.uploadTarget)
+  }
+
+  uploadPainted(element: Element, texture: GPUTexture, record: PaintRecordWatch): boolean {
+    try {
+      this.upload(element, texture)
+    }
+    catch (cause) {
+      record.missed(element, cause)
+      return false
+    }
+    record.found()
+    return true
   }
 
   dispose(): void {
