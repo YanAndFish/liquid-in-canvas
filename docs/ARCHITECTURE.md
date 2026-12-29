@@ -95,7 +95,14 @@ src/tuner/, tuner.ts    调参面板（原生 DOM），经 liquid-in-canvas/tune
 - **刚放回**：元素可见，但在更早的 `paint` 监听里才放进画布，下一帧才有记录。跳过这一帧并请求重绘；连续超过 10 次仍没有记录就按故障处理，未知的情况不会被静默吞掉。
 - **没有盒子**：根元素或前景层为 `display: contents`，永远不会有记录，立即按故障处理，`auto` 模式据此降级。画布上的 `display: contents` 计算值是 `none`，属于隐藏。
 
-只在上传失败之后才判断：隐藏的根元素里有可见的后代时仍有绘制记录，不能用 `checkVisibility()` 预先跳过。玻璃内容的重试计时器在根元素离开画布或玻璃隐藏时也停止，恢复后的第一帧再上传。根元素隐藏期间添加的玻璃没有尺寸，同样在恢复后的第一帧重新扫描注册。
+只在上传失败之后才判断：隐藏的根元素里有可见的后代时仍有绘制记录，不能用 `checkVisibility()` 预先跳过。玻璃内容的重试计时器在根元素离开画布或玻璃隐藏时也停止，恢复后的第一帧再上传。
+
+**没有尺寸的玻璃**：注册时宽或高为零的玻璃（自身、容器或根元素为 `display: none`，或者还没有内容）放进 `LiquidGlassLayer` 的等待集合，有了尺寸再注册。显示的原因可以是内联样式、类名、`hidden` 属性，也可以是没有 DOM 变更记录的样式表与媒体查询，所以不从变更记录推断，而是看尺寸：
+
+- **`ResizeObserver`**：在布局之后、同一帧的 `paint` 之前触发，玻璃从第一帧起就单独绘制，不会先把内容画进页面快照。观察 `border-box`，只有内边距的玻璃也能触发。隐藏期间没有回调，不轮询，也不请求重绘。
+- **帧内检查**：`ResizeObserver` 对 `display: inline` 的元素始终报告零尺寸。`sync()` 开头对等待集合里的元素各读一次 `offsetWidth` / `offsetHeight`，补上这类玻璃，它们的内容在第一帧还留在页面快照里。检查只在已经发生的绘制里进行，开销与等待的玻璃数量成正比，集合为空时跳过，不遍历页面。
+
+注册前后共用整层的一个 `ResizeObserver`：如果在回调里另建观察器观察同一元素，浏览器会在 `window` 上报告 `ResizeObserver loop completed with undelivered notifications`。外层玻璃没有注册时，嵌套在里面的玻璃不单独等待，随外层一起注册。这样注册的玻璃与启动时扫描到的一样直接到位，不分裂。元素移除、移到根元素之外或去掉 `data-liquid-glass` 后不再等待。
 
 Chrome 159 起，`updateElementGeometry()` 与 `clearElementGeometry()` 只接受仍在文档里、最近的 `<canvas>` 祖先是这块画布、且带有 `drawable` 属性的元素，否则抛出 `InvalidStateError`；在 `paint` 里抛出会让舞台停止绘制并调用 `onFault`。清除几何统一经过 `element-geometry.ts` 的 `clearElementGeometry()`，元素已离开画布或已没有 `drawable` 时跳过，并且总是先清除几何、再去掉 `drawable`；是否仍属于画布由同一文件的 `ownsElement()` 判断。浏览器会保留离开元素上的旧几何，但它只在元素带有 `drawable` 且位于画布里时生效：注销时会去掉舞台加上的 `drawable`，重新注册时写入新的几何，所以不需要补清除。
 

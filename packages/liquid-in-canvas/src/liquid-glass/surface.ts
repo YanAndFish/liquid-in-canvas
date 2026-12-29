@@ -156,7 +156,6 @@ export interface GlassSurface extends ContentSource {
   visible: boolean
   fullyVisible: boolean
   addedDrawable: boolean
-  resizeObserver: ResizeObserver | null
   retryTimer: number | null
   onScroll: () => void
   onTransitionEnd: () => void
@@ -228,7 +227,6 @@ export function createSurface(init: SurfaceInit): GlassSurface {
     contentComplete: false,
     visible: false,
     fullyVisible: false,
-    resizeObserver: null,
     retryTimer: null,
     onScroll: () => {},
     onTransitionEnd: () => {},
