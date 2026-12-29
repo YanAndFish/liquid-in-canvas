@@ -150,6 +150,45 @@ function pickByScope<T>(
   return null
 }
 
+function glassesWithin(node: HTMLElement): HTMLElement[] {
+  const elements = [
+    ...node.querySelectorAll<HTMLElement>(GLASS_SELECTOR),
+  ]
+  if (node.matches(GLASS_SELECTOR))
+    elements.unshift(node)
+  return elements
+}
+
+function inDocumentOrder(surfaces: Iterable<GlassSurface>): GlassSurface[] {
+  return [...surfaces].sort((a, b) => a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING
+    ? -1
+    : 1)
+}
+
+function toggledElements(records: readonly MutationRecord[]): Set<HTMLElement> {
+  const toggled = new Set<HTMLElement>()
+  for (const record of records) {
+    if (record.type === 'attributes' && record.attributeName === GLASS_ATTR)
+      toggled.add(record.target as HTMLElement)
+  }
+  return toggled
+}
+
+function arrivingNodes(records: readonly MutationRecord[]): Map<Node, boolean> {
+  const arriving = new Map<Node, boolean>()
+  for (const record of records) {
+    for (const node of record.removedNodes) {
+      if (!arriving.has(node))
+        arriving.set(node, false)
+    }
+    for (const node of record.addedNodes) {
+      if (!arriving.has(node))
+        arriving.set(node, true)
+    }
+  }
+  return arriving
+}
+
 export class LiquidGlassLayer implements GlassFrameHost {
   readonly surfaces: GlassSurface[] = []
   readonly ghosts: GlassGhost[] = []
@@ -168,8 +207,9 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private departed: Departed[] = []
   private readonly entering: GlassSurface[] = []
   private readonly leaving: Leaving[] = []
-  private quiet = false
-  private revealing = false
+  private toggled: ReadonlySet<HTMLElement> = new Set()
+  private arriving: ReadonlyMap<Node, boolean> = new Map()
+  private unsettled: Set<GlassSurface> | null = null
   private resourceTime = -Infinity
   private mutationTime = -Infinity
   private pressed: HTMLElement | null = null
@@ -450,6 +490,14 @@ export class LiquidGlassLayer implements GlassFrameHost {
     item.content = null
   }
 
+  private releaseUnderWithin(owner: GlassSurface, element: HTMLElement): void {
+    const under = owner.under
+    for (let i = under.length - 1; i >= 0; i--) {
+      if (element.contains(under[i]!.element))
+        this.releaseUnder(under.splice(i, 1)[0]!)
+    }
+  }
+
   startAnimation(): void {
     if (this.animation || this.disposed)
       return
@@ -486,18 +534,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private scan(): void {
-    this.quiet = true
-    try {
-      for (const element of this.root.querySelectorAll<HTMLElement>(GLASS_SELECTOR))
-        this.register(element)
-    }
-    finally {
-      this.quiet = false
-    }
+    this.waiting.forEach(this.stopWaiting, this)
+    this.root.querySelectorAll<HTMLElement>(GLASS_SELECTOR).forEach(this.register, this)
   }
 
   private wait(element: HTMLElement): void {
-    if (this.waiting.has(element))
+    if (this.waiting.has(element) || !sharesCanvas(this.root, element))
       return
     this.waiting.add(element)
     this.sizes?.observe(element, { box: 'border-box' })
@@ -506,6 +548,17 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private stopWaiting(element: HTMLElement): void {
     if (this.waiting.delete(element))
       this.sizes?.unobserve(element)
+  }
+
+  private passWaiting(element: HTMLElement): void {
+    if (!this.waiting.has(element))
+      return
+    this.stopWaiting(element)
+    for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
+      const outer = inner.parentElement?.closest(GLASS_SELECTOR)
+      if (!this.byElement.has(inner) && !(outer && element.contains(outer)))
+        this.wait(inner)
+    }
   }
 
   private handleSizes(entries: readonly ResizeObserverEntry[]): void {
@@ -525,19 +578,16 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly reveal = (element: HTMLElement): void => {
     if (!element.offsetWidth || !element.offsetHeight || inTopLayer(this.canvas, element))
       return
-    this.registerLate(element, this.rescan)
+    this.register(element)
   }
 
-  private registerLate(element: HTMLElement, quiet: boolean): void {
-    this.quiet = quiet
-    this.revealing = this.waiting.has(element)
-    try {
-      this.registerWithin(element)
-    }
-    finally {
-      this.quiet = false
-      this.revealing = false
-    }
+  private mounts(element: HTMLElement): boolean {
+    if (this.toggled.has(element))
+      return true
+    let current: Node | null = element
+    while (current && !this.arriving.has(current))
+      current = current.parentNode
+    return current !== null && this.arriving.get(current)!
   }
 
   private register(element: HTMLElement): void {
@@ -548,13 +598,18 @@ export class LiquidGlassLayer implements GlassFrameHost {
       return
     }
     const outer = element.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
-    if (outer)
+    if (outer) {
       this.register(outer)
+      if (this.byElement.has(element))
+        return
+    }
     const host = outer
       ? this.byElement.get(outer) ?? null
       : null
-    if (outer && (!host || host.host))
+    if (outer && (!host || host.host)) {
+      this.stopWaiting(element)
       return
+    }
 
     const options = parseGlassOptions(element, this.theme())
     const anchor = this.resolveAnchor(element, options)
@@ -595,11 +650,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
     Object.assign(surface.rect, initial.rect)
     surface.originX = initial.originX
     surface.originY = initial.originY
+    const waited = this.waiting.has(element)
     if (options.morph !== null) {
       surface.flow = new LiquidFlow(surface.layout)
-      if (!this.quiet && !this.reducedMotion()) {
+      surface.splits = this.mounts(element)
+      if ((surface.splits || (waited && !this.rescan)) && !this.reducedMotion()) {
         surface.pending = true
-        surface.splits = !this.revealing
         this.entering.push(surface)
       }
     }
@@ -613,35 +669,156 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.placedTop = initial.rect.top
       surface.placedWidth = initial.rect.width
       surface.placedHeight = initial.rect.height
-      surface.onScroll = () => {
-        surface.dirty = true
-        this.onInvalidate()
-      }
-      surface.onTransitionEnd = () => {
-        surface.dirty = true
-        this.onInvalidate()
-      }
-      if (!this.waiting.delete(element))
-        this.sizes?.observe(element, { box: 'border-box' })
-      element.addEventListener('scroll', surface.onScroll, { capture: true, passive: true })
-      element.addEventListener('transitionend', surface.onTransitionEnd)
+      this.attach(surface)
     }
 
     this.stopWaiting(element)
     this.surfaces.push(surface)
     this.byElement.set(element, surface)
+    this.registerWithin(element, waited)
     this.onInvalidate()
   }
 
-  private unregister(surface: GlassSurface): void {
+  private registerWithin(element: HTMLElement, waited: boolean): void {
+    for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
+      const nested = this.byElement.get(inner)
+      if (nested) {
+        this.settle(nested)
+        continue
+      }
+      if (this.waiting.has(inner)) {
+        this.reveal(inner)
+        continue
+      }
+      const outer = inner.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
+      if (outer && !this.byElement.has(outer))
+        continue
+      if (waited)
+        this.wait(inner)
+      this.register(inner)
+    }
+  }
+
+  private attach(surface: GlassSurface): void {
+    const element = surface.element
+    surface.onScroll = () => {
+      surface.dirty = true
+      this.onInvalidate()
+    }
+    surface.onTransitionEnd = () => {
+      surface.dirty = true
+      this.onInvalidate()
+    }
+    if (!this.waiting.delete(element))
+      this.sizes?.observe(element, { box: 'border-box' })
+    element.addEventListener('scroll', surface.onScroll, { capture: true, passive: true })
+    element.addEventListener('transitionend', surface.onTransitionEnd)
+  }
+
+  private detach(surface: GlassSurface): void {
+    const element = surface.element
+    if (!surface.host)
+      this.sizes?.unobserve(element)
+    if (surface.retryTimer !== null) {
+      window.clearTimeout(surface.retryTimer)
+      surface.retryTimer = null
+    }
+    element.removeEventListener('scroll', surface.onScroll, { capture: true })
+    element.removeEventListener('transitionend', surface.onTransitionEnd)
+    for (const item of surface.under)
+      this.releaseUnder(item)
+    surface.under.length = 0
+    if (!surface.host)
+      clearElementGeometry(this.canvas, element)
+    if (surface.addedDrawable)
+      releaseDrawable(element)
+    if (this.paintToggle.delete(element) || element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
+      element.style.boxShadow = ''
+  }
+
+  private settleAll(surfaces: Iterable<GlassSurface>): void {
+    for (const surface of inDocumentOrder(surfaces)) {
+      if (this.byElement.get(surface.element) === surface)
+        this.settle(surface)
+    }
+  }
+
+  private settle(surface: GlassSurface): void {
+    const element = surface.element
+    if (this.disposed || !hasAttr(element, GLASS_ATTR) || !sharesCanvas(this.root, element)) {
+      this.unregister(surface)
+      return
+    }
+    const outer = element.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
+    const host = outer
+      ? this.byElement.get(outer)
+      : null
+    if (host === undefined && this.unsettled) {
+      this.unsettled.add(surface)
+      return
+    }
+    if (host === undefined || host?.host) {
+      this.unregister(surface, false)
+      return
+    }
+    if (host !== surface.host)
+      this.rehost(surface, host)
+    const anchor = this.resolveAnchor(element, surface.options)
+    if (anchor !== surface.anchor) {
+      surface.anchor = anchor
+      surface.snapFlow = true
+    }
+  }
+
+  private rehost(surface: GlassSurface, host: GlassSurface | null): void {
+    const element = surface.element
+    if (surface.host)
+      this.releaseUnderWithin(surface.host, element)
+    if (host) {
+      this.detach(surface)
+      this.dropContent(surface)
+      surface.addedDrawable = false
+    }
+    else {
+      const size = this.textureSize(element)
+      const content = this.createContentTexture(size.width, size.height)
+      if (!content) {
+        this.unregister(surface, false)
+        return
+      }
+      surface.content = content
+      surface.textureWidth = size.width
+      surface.textureHeight = size.height
+      surface.addedDrawable = claimDrawable(element)
+      surface.underDirty = true
+      this.attach(surface)
+    }
+    surface.host = host
+    surface.volume.host = host?.id ?? null
+    surface.tail.host = surface.volume.host
+    surface.placed = false
+    surface.paintPending = false
+    surface.contentComplete = false
+    surface.sizeDirty = false
+    surface.dirty = true
+    surface.settleFrames = 4
+    this.onInvalidate()
+  }
+
+  private unregister(surface: GlassSurface, departs = true): void {
     if (this.byElement.get(surface.element) !== surface)
       return
-    for (const other of [...this.surfaces]) {
-      if (other.host === surface)
-        this.unregister(other)
-    }
     this.byElement.delete(surface.element)
     this.surfaces.splice(this.surfaces.indexOf(surface), 1)
+    this.detach(surface)
+    const nested = this.surfaces.filter(other => other.host === surface)
+    if (this.unsettled) {
+      for (const other of nested)
+        this.unsettled.add(other)
+    }
+    else {
+      this.settleAll(nested)
+    }
     for (const other of this.surfaces) {
       if (other.partner === surface)
         other.partner = null
@@ -658,35 +835,21 @@ export class LiquidGlassLayer implements GlassFrameHost {
     }
     surface.partner = null
     surface.volume.link = null
-    const morphing = surface.options.morph !== null
+    const morphing = departs
+      && surface.options.morph !== null
       && surface.hasVolume
       && !this.disposed
       && !this.reducedMotion()
-    if (morphing)
+    if (morphing) {
       this.leaving.push({ surface, consumed: false })
-    if (!surface.host)
-      this.sizes?.unobserve(surface.element)
-    if (surface.retryTimer !== null) {
-      window.clearTimeout(surface.retryTimer)
-      surface.retryTimer = null
-    }
-    surface.element.removeEventListener('scroll', surface.onScroll, { capture: true })
-    surface.element.removeEventListener('transitionend', surface.onTransitionEnd)
-    for (const item of surface.under)
-      this.releaseUnder(item)
-    surface.under.length = 0
-    if (!surface.host)
-      clearElementGeometry(this.canvas, surface.element)
-    if (surface.addedDrawable)
-      releaseDrawable(surface.element)
-    if (this.paintToggle.delete(surface.element) || surface.element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
-      surface.element.style.boxShadow = ''
-    if (morphing)
       this.startAnimation()
-    else if (this.fades(surface))
+    }
+    else if (departs && this.fades(surface)) {
       this.beginFade(surface)
-    else
+    }
+    else {
       this.dropContent(surface)
+    }
     this.onInvalidate()
   }
 
@@ -976,6 +1139,9 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
   private handleMutations(records: MutationRecord[]): void {
     let invalidated = false
+    this.toggled = toggledElements(records)
+    this.arriving = arrivingNodes(records)
+    this.settlePresent(records)
     for (const record of records) {
       if (record.type !== 'attributes' || record.attributeName !== 'style' || !this.byElement.has(record.target as HTMLElement))
         this.mutationTime = performance.now()
@@ -983,19 +1149,10 @@ export class LiquidGlassLayer implements GlassFrameHost {
         const target = record.target as HTMLElement
         const name = record.attributeName ?? ''
         if (name === GLASS_ATTR) {
-          if (hasAttr(target, GLASS_ATTR)) {
+          if (hasAttr(target, GLASS_ATTR))
             this.register(target)
-          }
-          else {
-            const surface = this.byElement.get(target)
-            if (surface) {
-              this.unregister(surface)
-            }
-            else {
-              this.stopWaiting(target)
-              this.registerWithin(target)
-            }
-          }
+          else
+            this.registerWithin(target, false)
           invalidated = true
           continue
         }
@@ -1021,20 +1178,16 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
         else {
           const glass = target.closest<HTMLElement>(GLASS_SELECTOR)
-          if (glass && !this.byElement.has(glass))
-            this.registerLate(glass, false)
+          if (glass)
+            this.register(glass)
         }
         continue
       }
 
       if (record.type === 'childList') {
-        for (const node of record.removedNodes) {
-          if (node instanceof HTMLElement)
-            this.unregisterWithin(node)
-        }
         for (const node of record.addedNodes) {
           if (node instanceof HTMLElement)
-            this.registerWithin(node)
+            glassesWithin(node).forEach(this.register, this)
         }
         const surface = this.surfaceOwner(record.target as HTMLElement)
         if (surface) {
@@ -1056,20 +1209,47 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
       }
     }
+    this.toggled = new Set()
+    this.arriving = new Map()
+    const unsettled = this.unsettled!
+    this.unsettled = null
+    this.settleAll(unsettled)
     if (invalidated)
       this.onInvalidate()
   }
 
-  private registerWithin(node: HTMLElement): void {
-    if (node.matches(GLASS_SELECTOR))
-      this.register(node)
-    for (const element of node.querySelectorAll<HTMLElement>(GLASS_SELECTOR))
-      this.register(element)
+  private settlePresent(records: readonly MutationRecord[]): void {
+    const present = new Set<GlassSurface>()
+    this.unsettled = present
+    for (const element of this.toggled) {
+      if (hasAttr(element, GLASS_ATTR))
+        continue
+      const surface = this.byElement.get(element)
+      if (surface)
+        this.unregister(surface)
+      else
+        this.passWaiting(element)
+    }
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (node instanceof HTMLElement && !sharesCanvas(this.root, node))
+          this.unregisterWithin(node)
+      }
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement))
+          continue
+        for (const element of glassesWithin(node)) {
+          const surface = this.byElement.get(element)
+          if (surface)
+            present.add(surface)
+        }
+      }
+    }
+    this.unsettled = new Set()
+    this.settleAll(present)
   }
 
   private unregisterWithin(node: HTMLElement): void {
-    if (sharesCanvas(this.root, node))
-      return
     for (const surface of [...this.surfaces]) {
       if (node.contains(surface.element))
         this.unregister(surface)

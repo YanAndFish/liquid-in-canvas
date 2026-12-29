@@ -126,7 +126,7 @@ export function createOutgoingContent(
 export interface GlassSurface extends ContentSource {
   readonly id: number
   readonly element: HTMLElement
-  readonly host: GlassSurface | null
+  host: GlassSurface | null
   anchor: HTMLElement | null
   options: GlassOptions
   signature: string

@@ -71,6 +71,7 @@ function sized(tag = 'div'): HTMLElement {
     offsetLeft: { value: RECT.left },
     offsetTop: { value: RECT.top },
     offsetWidth: {
+      configurable: true,
       get: () => rendered(element)
         ? RECT.width
         : 0,
@@ -462,6 +463,355 @@ describe('隐藏容器里的玻璃', () => {
   })
 })
 
+describe('等待注册的玻璃与嵌套关系的变化', () => {
+  function named(name: string, from?: string): HTMLElement {
+    const element = glass()
+    element.setAttribute('data-glass-morph', name)
+    if (from)
+      element.setAttribute('data-glass-morph-from', from)
+    return element
+  }
+
+  function unsizedOuter(...children: HTMLElement[]): HTMLElement {
+    const outer = glass()
+    Object.defineProperty(outer, 'offsetWidth', { value: 0 })
+    outer.append(...children)
+    return outer
+  }
+
+  function partners(layer: LiquidGlassLayer): (HTMLElement | undefined)[] {
+    return layer.surfaces.map(surface => surface.partner?.element)
+  }
+
+  it.each([
+    [
+      '只有外层变化',
+      (outer: HTMLElement) => outer.removeAttribute('data-liquid-glass'),
+    ],
+    [
+      '内层的属性随后变化',
+      (outer: HTMLElement, inner: HTMLElement) => {
+        outer.removeAttribute('data-liquid-glass')
+        inner.classList.add('hover')
+      },
+    ],
+    [
+      '内层的属性先变化',
+      (outer: HTMLElement, inner: HTMLElement) => {
+        inner.classList.add('hover')
+        outer.removeAttribute('data-liquid-glass')
+      },
+    ],
+  ])('等待中的外层不再是玻璃，可见的内层当场注册，不分裂（%s）', async (_, change) => {
+    const { root, layer, paint, registered } = setup()
+    const inner = named('inner', 'source')
+    const outer = unsizedOuter(inner)
+    root.append(named('source'), outer)
+    layer.start()
+    paint()
+    expect(registered(inner)).toBe(false)
+    change(outer, inner)
+    await flush()
+    expect(registered(inner)).toBe(true)
+    paint()
+    expect(partners(layer)).toEqual([undefined, undefined])
+    layer.dispose()
+  })
+
+  it('等待中的玻璃变为嵌套过深后，显示时不注册，也不再等待；外层离开后补注册', async () => {
+    const { root, layer, paint, registered } = setup()
+    const outer = sized()
+    const middle = glass()
+    const inner = glass()
+    inner.style.display = 'none'
+    middle.append(inner)
+    outer.append(middle)
+    root.append(outer)
+    layer.start()
+    outer.setAttribute('data-liquid-glass', '')
+    await flush()
+    inner.style.display = 'block'
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([outer, middle, inner].map(registered)).toEqual([true, true, false])
+    expect(LayoutResizeObserver.watches(inner)).toBe(false)
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    expect([outer, middle, inner].map(registered)).toEqual([false, true, true])
+    layer.dispose()
+  })
+
+  it('等待中的外层不再是玻璃，同时插入其中的玻璃照常分裂', async () => {
+    const { root, layer, paint } = setup()
+    const source = named('source')
+    const outer = unsizedOuter()
+    root.append(source, outer)
+    layer.start()
+    paint()
+    outer.removeAttribute('data-liquid-glass')
+    outer.append(named('added', 'source'))
+    await flush()
+    paint()
+    expect(partners(layer)).toEqual([undefined, source])
+    layer.dispose()
+  })
+
+  it.each([
+    ['容器在页面里', false],
+    ['容器在另一块玻璃里', true],
+  ])('等待中的外层在顶层里不再是玻璃，里面各层继续等待，离开顶层后注册（%s）', async (_, nested) => {
+    const { root, layer, paint, registered } = setup()
+    const outer = glass()
+    const middle = glass()
+    const inner = glass()
+    outer.append(middle)
+    middle.append(inner)
+    const container = hiddenContainer(outer)
+    const parent = nested
+      ? glass()
+      : sized()
+    parent.append(container)
+    root.append(parent)
+    layer.start()
+    topLayer.add(container)
+    container.style.display = 'block'
+    await flush()
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([middle, inner].map(registered)).toEqual([false, false])
+    topLayer.delete(container)
+    paint()
+    expect([middle, inner].map(registered)).toEqual([true, !nested])
+    expect(LayoutResizeObserver.watches(inner)).toBe(false)
+    layer.dispose()
+  })
+
+  it.each([
+    ['增加', false],
+    ['去掉', true],
+  ])('祖先%s玻璃标记时，顶层里正在等待的玻璃和它里面的玻璃继续等待，离开顶层后注册', async (_, marked) => {
+    const { root, layer, paint, registered } = setup()
+    const middle = glass()
+    const inner = glass()
+    middle.append(inner)
+    const container = hiddenContainer(middle)
+    const ancestor = marked
+      ? glass()
+      : sized()
+    ancestor.append(container)
+    root.append(ancestor)
+    layer.start()
+    topLayer.add(container)
+    container.style.display = 'block'
+    ancestor.toggleAttribute('data-liquid-glass')
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([ancestor, middle, inner].map(registered)).toEqual([!marked, false, false])
+    ancestor.toggleAttribute('data-liquid-glass')
+    await flush()
+    paint()
+    expect([ancestor, middle, inner].map(registered)).toEqual([marked, false, false])
+    topLayer.delete(container)
+    paint()
+    expect([middle, inner].map(registered)).toEqual([true, !marked])
+    layer.dispose()
+  })
+
+  it('等待中的外层不再是玻璃，它的祖先同时成为玻璃，顶层里的内层继续等待', async () => {
+    const { root, layer, paint, registered } = setup()
+    const inner = glass()
+    const outer = glass()
+    outer.append(inner)
+    const container = hiddenContainer(outer)
+    const ancestor = sized()
+    ancestor.append(container)
+    root.append(ancestor)
+    layer.start()
+    topLayer.add(container)
+    container.style.display = 'block'
+    outer.removeAttribute('data-liquid-glass')
+    ancestor.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect([ancestor, inner].map(registered)).toEqual([true, false])
+    topLayer.delete(container)
+    paint()
+    expect(registered(inner)).toBe(true)
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '显示',
+      (_: HTMLElement, container: HTMLElement) => {
+        container.style.display = 'block'
+      },
+    ],
+    [
+      '不再是玻璃',
+      (outer: HTMLElement) => outer.removeAttribute('data-liquid-glass'),
+    ],
+  ])('等待中的外层%s后，里面另一块画布里的玻璃不进入等待', async (_, change) => {
+    const { root, layer } = setup()
+    const foreign = glass()
+    const canvas = document.createElement('canvas')
+    canvas.setAttribute('content', 'drawable')
+    canvas.append(foreign)
+    const outer = glass()
+    outer.append(canvas)
+    const container = hiddenContainer(outer)
+    root.append(container)
+    layer.start()
+    change(outer, container)
+    await flush()
+    LayoutResizeObserver.layout()
+    expect(LayoutResizeObserver.watches(foreign)).toBe(false)
+    layer.dispose()
+  })
+
+  it('已注册的外层在顶层里不再是玻璃，里面各层当场更新', async () => {
+    const { root, layer, onFault, registered } = setup()
+    const outer = glass()
+    const middle = glass()
+    const inner = glass()
+    outer.append(middle)
+    middle.append(inner)
+    const container = sized()
+    container.append(outer)
+    root.append(container)
+    layer.start()
+    topLayer.add(container)
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    expect([outer, middle, inner].map(registered)).toEqual([false, true, true])
+    expect(layer.surfaces.map(surface => surface.host?.element)).toEqual([undefined, middle])
+    expect(onFault).not.toHaveBeenCalled()
+    layer.dispose()
+  })
+
+  it('等待中的玻璃移到可见的地方时注册，不分裂，接手同时移除的同名玻璃', async () => {
+    const { root, layer, paint } = setup()
+    const source = named('source')
+    const from = named('x')
+    const to = named('x')
+    const other = named('other', 'source')
+    root.append(source, from, hiddenContainer(to, other))
+    layer.start()
+    paint()
+    from.remove()
+    root.append(to, other)
+    await flush()
+    paint()
+    expect(layer.surfaces.map(surface => surface.element)).toEqual([source, to, other])
+    expect(layer.surfaces[1]!.outgoing).not.toBeNull()
+    expect(partners(layer)).toEqual([undefined, undefined, undefined])
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '移到可见的地方',
+      (outer: HTMLElement) => outer.parentElement!.after(outer),
+    ],
+    [
+      '由容器显示',
+      (outer: HTMLElement) => {
+        outer.parentElement!.style.display = 'block'
+      },
+    ],
+  ])('等待中的外层%s时，里面的玻璃接手同时移除的同名玻璃，不分裂', async (_, show) => {
+    const { root, layer, paint } = setup()
+    const from = named('x')
+    const inner = named('x')
+    const other = named('other', 'source')
+    const outer = glass()
+    outer.append(inner, other)
+    root.append(named('source'), from, hiddenContainer(outer))
+    layer.start()
+    paint()
+    from.remove()
+    show(outer)
+    await flush()
+    LayoutResizeObserver.layout()
+    const surfaceOf = (element: HTMLElement) => layer.surfaces.find(surface => surface.element === element)!
+    expect(surfaceOf(inner).pending).toBe(true)
+    paint()
+    expect(layer.fading).toHaveLength(0)
+    expect(surfaceOf(other).partner).toBeNull()
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '插入新的玻璃',
+      (outer: HTMLElement) => outer.append(glass()),
+    ],
+    [
+      '其中一块的属性变化',
+      (outer: HTMLElement) => outer.lastElementChild!.classList.add('open'),
+    ],
+  ])('等待中的外层显示时，因%s而注册，里面的玻璃全部注册', async (_, change) => {
+    const { root, layer, registered } = setup()
+    const outer = glass()
+    outer.append(glass(), glass())
+    const container = hiddenContainer(outer)
+    root.append(container)
+    layer.start()
+    container.style.display = 'block'
+    change(outer)
+    await flush()
+    expect([outer, ...outer.children].every(element => registered(element as HTMLElement))).toBe(true)
+    layer.dispose()
+  })
+
+  it('等待中的玻璃移到可见的地方，同时插入从它分裂的玻璃，两者在第一帧相连', async () => {
+    const { root, layer, paint } = setup()
+    const source = named('source')
+    root.append(hiddenContainer(source))
+    layer.start()
+    paint()
+    root.append(source)
+    root.append(named('added', 'source'))
+    await flush()
+    paint()
+    expect(partners(layer)).toEqual([undefined, source])
+    expect(layer.surfaces[1]!.volume.linkFusion).toBeGreaterThan(0)
+    layer.dispose()
+  })
+
+  it.each([
+    ['移动之后', false],
+    ['移动之前', true],
+  ])('移动的元素在%s成为玻璃时照常分裂，里面已有的玻璃直接到位', async (_, first) => {
+    const { root, layer, paint } = setup()
+    const source = named('source')
+    const inner = named('inner', 'source')
+    const target = sized()
+    target.setAttribute('data-glass-morph-from', 'source')
+    target.append(inner)
+    const container = sized()
+    container.append(target)
+    root.append(source, container)
+    layer.start()
+    paint()
+    if (first)
+      target.setAttribute('data-liquid-glass', '')
+    root.append(target)
+    if (!first)
+      target.setAttribute('data-liquid-glass', '')
+    await flush()
+    paint()
+    const surfaceOf = (element: HTMLElement) => layer.surfaces.find(surface => surface.element === element)!
+    expect(surfaceOf(target).partner?.element).toBe(source)
+    expect(surfaceOf(inner).host).toBe(surfaceOf(target))
+    expect(surfaceOf(inner).partner).toBeNull()
+    layer.dispose()
+  })
+})
+
 describe('外层玻璃离开后的内层玻璃', () => {
   it.each([
     [
@@ -475,7 +825,7 @@ describe('外层玻璃离开后的内层玻璃', () => {
         outer.remove()
       },
     ],
-  ])('外层%s，内层的属性变化后重新注册', async (_, leave) => {
+  ])('外层%s，内层保持注册，属性变化后不变', async (_, leave) => {
     const { root, layer, registered } = setup()
     const outer = glass()
     const inner = glass()
@@ -485,6 +835,7 @@ describe('外层玻璃离开后的内层玻璃', () => {
     expect([outer, inner].map(registered)).toEqual([true, true])
     leave(outer, inner)
     await flush()
+    expect([outer, inner].map(registered)).toEqual([false, true])
     inner.classList.add('hover')
     await flush()
     expect([outer, inner].map(registered)).toEqual([false, true])
@@ -616,14 +967,18 @@ describe('浏览器顶层里的玻璃', () => {
 
   it.each([
     [
-      '自身',
-      (element: HTMLElement) => element,
+      '自身的属性',
+      (element: HTMLElement) => element.classList.add('hover'),
     ],
     [
-      '内部元素',
-      (element: HTMLElement) => element.firstElementChild!,
+      '自身的玻璃标记',
+      (element: HTMLElement) => element.setAttribute('data-liquid-glass', 'on'),
     ],
-  ])('等待期间%s的属性变化时注册，不再等待，移除后停止观察', async (_, target) => {
+    [
+      '内部元素的属性',
+      (element: HTMLElement) => element.firstElementChild!.classList.add('hover'),
+    ],
+  ])('等待期间%s变化时注册，不再等待，移除后停止观察', async (_, change) => {
     const { layer, element, paint, registered, open } = popover()
     const child = glass()
     element.append(document.createElement('span'), child)
@@ -632,7 +987,7 @@ describe('浏览器顶层里的玻璃', () => {
     await flush()
     LayoutResizeObserver.layout()
     expect(registered(element)).toBe(false)
-    target(element).classList.add('hover')
+    change(element)
     await flush()
     expect([element, child].map(registered)).toEqual([true, true])
     expect(LayoutResizeObserver.layout()).toBe(0)
