@@ -435,7 +435,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
       return true
     }
     catch {
-      window.setTimeout(this.onInvalidate, UNDER_RETRY_MS)
+      if (!inTopLayer(this.canvas, item.element))
+        window.setTimeout(this.onInvalidate, UNDER_RETRY_MS)
       return false
     }
   }
