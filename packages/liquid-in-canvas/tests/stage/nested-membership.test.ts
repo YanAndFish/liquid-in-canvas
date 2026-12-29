@@ -1,0 +1,326 @@
+import type { LiquidGlassLayerOptions } from '../../src/liquid-glass/LiquidGlassLayer'
+import type { GlassSurface } from '../../src/liquid-glass/surface'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DrawList } from '../../src/frame.hot'
+import { createElementTexture } from '../../src/gpu'
+import { LiquidGlassLayer } from '../../src/liquid-glass/LiquidGlassLayer'
+import { installElementGeometry } from '../helpers/element-geometry'
+import { createFakeGpu } from '../helpers/fake-gpu'
+
+const observed = new Set<Element>()
+
+function sized(rect = new DOMRect(20, 20, 160, 60)): HTMLElement {
+  const element = document.createElement('div')
+  Object.defineProperties(element, {
+    offsetLeft: { value: rect.left },
+    offsetTop: { value: rect.top },
+    offsetWidth: { value: rect.width, configurable: true },
+    offsetHeight: { value: rect.height, configurable: true },
+    offsetParent: {
+      get: () => element.parentElement,
+    },
+  })
+  element.getBoundingClientRect = () => rect
+  element.getClientRects = () => [rect] as unknown as DOMRectList
+  element.checkVisibility = () => element.isConnected
+  return element
+}
+
+function glass(attributes: Record<string, string> = {}): HTMLElement {
+  const element = sized()
+  element.setAttribute('data-liquid-glass', '')
+  for (const [name, value] of Object.entries(attributes))
+    element.setAttribute(name, value)
+  return element
+}
+
+function flush(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+function setup(...children: HTMLElement[]) {
+  const canvas = document.createElement('canvas')
+  Object.defineProperties(canvas, {
+    clientWidth: { value: 800 },
+    clientHeight: { value: 600 },
+  })
+  installElementGeometry(canvas, { width: 160, height: 60 })
+  const root = sized(new DOMRect(0, 0, 800, 600))
+  root.append(...children)
+  canvas.append(root)
+  document.body.append(canvas)
+  const { gpu, queue } = createFakeGpu()
+  const backdrop = createElementTexture(gpu, 800, 600)
+  const onFault = vi.fn<LiquidGlassLayerOptions['onFault']>()
+  const layer = new LiquidGlassLayer({
+    canvas,
+    root,
+    gpu,
+    getBackdrop: () => backdrop,
+    onInvalidate: vi.fn(),
+    onFault,
+  })
+  layer.start()
+  const list = new DrawList()
+  const paint = (): void => {
+    gpu.frame.begin()
+    list.reset()
+    layer.sync(Object.assign(new Event('paint'), {
+      changedElements: [root],
+    }), list)
+  }
+  const surfaceOf = (element: HTMLElement): GlassSurface | undefined =>
+    layer.surfaces.find(surface => surface.element === element)
+  const hosts = (...elements: HTMLElement[]): (HTMLElement | null | undefined)[] =>
+    elements.map((element) => {
+      const surface = surfaceOf(element)
+      return surface && (surface.host?.element ?? null)
+    })
+  paint()
+  return {
+    canvas,
+    root,
+    layer,
+    queue,
+    onFault,
+    paint,
+    surfaceOf,
+    hosts,
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('DOMMatrix', class {
+    translate() {
+      return this
+    }
+  })
+  vi.stubGlobal('ResizeObserver', class {
+    observe(element: Element) {
+      observed.add(element)
+    }
+
+    unobserve(element: Element) {
+      observed.delete(element)
+    }
+
+    disconnect() {
+      observed.clear()
+    }
+  })
+  vi.stubGlobal('matchMedia', () => ({ matches: false }))
+})
+
+afterEach(() => {
+  observed.clear()
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+describe('玻璃的嵌套关系变化', () => {
+  it('外层去掉 data-liquid-glass 后，内层成为独立玻璃', async () => {
+    const outer = glass()
+    const inner = glass()
+    outer.append(inner)
+    const { canvas, layer, queue, onFault, paint, surfaceOf, hosts } = setup(outer)
+    expect(hosts(outer, inner)).toEqual([null, outer])
+
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    expect(hosts(outer, inner)).toEqual([undefined, null])
+    expect(inner.hasAttribute('drawable')).toBe(true)
+    expect(outer.hasAttribute('drawable')).toBe(false)
+    expect(observed.has(inner)).toBe(true)
+    queue.drawElementImageToTexture.mockClear()
+    paint()
+    expect(canvas.updateElementGeometry).toHaveBeenCalledWith(inner, expect.anything())
+    expect(queue.drawElementImageToTexture).toHaveBeenCalledWith(expect.objectContaining({ source: inner }), expect.anything())
+    expect(surfaceOf(inner)!.volume.host).toBeNull()
+    expect(onFault).not.toHaveBeenCalled()
+    layer.dispose()
+    expect(inner.hasAttribute('drawable')).toBe(false)
+  })
+
+  it('祖先加上 data-liquid-glass 后，内层改为嵌套，释放自己的快照', async () => {
+    const outer = sized()
+    const inner = glass()
+    outer.append(inner)
+    const { canvas, layer, onFault, paint, surfaceOf, hosts } = setup(outer)
+    expect(hosts(outer, inner)).toEqual([undefined, null])
+
+    outer.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect(hosts(outer, inner)).toEqual([null, outer])
+    expect(inner.hasAttribute('drawable')).toBe(false)
+    expect(outer.hasAttribute('drawable')).toBe(true)
+    expect(canvas.clearElementGeometry).toHaveBeenCalledExactlyOnceWith(inner)
+    expect(observed.has(inner)).toBe(false)
+    paint()
+    const surface = surfaceOf(inner)!
+    expect(surface.content).toBeNull()
+    expect(surface.volume.host).toBe(surfaceOf(outer)!.id)
+    expect(inner.style.boxShadow).toBe('')
+    expect(onFault).not.toHaveBeenCalled()
+    layer.dispose()
+  })
+
+  it.each([
+    ['去掉外层属性', true],
+    ['祖先加上属性', false],
+  ])('%s时内层直接到位，不分裂、不合并，也不重新材质化', async (_, nested) => {
+    const source = glass({ 'data-glass-morph': 'source' })
+    const outer = nested
+      ? glass()
+      : sized()
+    const inner = glass({
+      'data-glass-morph': 'inner',
+      'data-glass-morph-from': 'source',
+      'data-glass-morph-to': 'source',
+    })
+    outer.append(inner)
+    const { layer, paint, surfaceOf } = setup(source, outer)
+    surfaceOf(inner)!.materialize.value = 1
+    surfaceOf(inner)!.reveal = 1
+    outer.toggleAttribute('data-liquid-glass')
+    await flush()
+    expect(layer.morphPending).toBe(false)
+    paint()
+    const surface = surfaceOf(inner)!
+    expect(layer.ghosts).toHaveLength(0)
+    expect(surface.partner).toBeNull()
+    expect(surface.flow!.active).toBe(false)
+    expect(surface.volume.materialize).toBe(1)
+    expect(surface.reveal).toBe(1)
+    layer.dispose()
+  })
+
+  it('三层里去掉一层后，剩下的两层重新确定嵌套关系', async () => {
+    const outer = glass()
+    const middle = glass()
+    const inner = glass()
+    outer.append(middle)
+    middle.append(inner)
+    const { layer, hosts } = setup(outer)
+    expect(hosts(outer, middle, inner)).toEqual([null, outer, undefined])
+
+    middle.removeAttribute('data-liquid-glass')
+    await flush()
+    expect(hosts(outer, middle, inner)).toEqual([null, undefined, outer])
+    middle.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect(hosts(outer, middle, inner)).toEqual([null, outer, undefined])
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    expect(hosts(outer, middle, inner)).toEqual([undefined, null, middle])
+    outer.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect(hosts(outer, middle, inner)).toEqual([null, outer, undefined])
+    layer.dispose()
+  })
+
+  it('同一批变更里新挂载的玻璃仍从来源分裂', async () => {
+    const source = glass({ 'data-glass-morph': 'source' })
+    const outer = glass()
+    outer.append(glass())
+    const { layer, paint, surfaceOf } = setup(source, outer)
+    outer.removeAttribute('data-liquid-glass')
+    const added = glass({ 'data-glass-morph-from': 'source' })
+    outer.append(added)
+    await flush()
+    expect(surfaceOf(added)!.pending).toBe(true)
+    paint()
+    expect(surfaceOf(added)!.partner).toBe(surfaceOf(source))
+    layer.dispose()
+  })
+
+  it('内外两层同时去掉属性时都注销，内层照常并入目标', async () => {
+    const target = glass({ 'data-glass-morph': 'target' })
+    const outer = glass()
+    const inner = glass({ 'data-glass-morph-to': 'target' })
+    outer.append(inner)
+    const { layer, paint, hosts } = setup(target, outer)
+    outer.removeAttribute('data-liquid-glass')
+    inner.removeAttribute('data-liquid-glass')
+    await flush()
+    expect(hosts(outer, inner)).toEqual([undefined, undefined])
+    paint()
+    expect(layer.ghosts).toHaveLength(1)
+    layer.dispose()
+  })
+
+  it.each([
+    ['变更记录送达之前', false],
+    ['变更记录送达之后', true],
+  ])('内层移出后外层被移除，内层成为独立玻璃（%s绘制）', async (_, delivered) => {
+    const outer = glass()
+    const inner = glass()
+    outer.append(inner)
+    const { root, layer, onFault, paint, hosts } = setup(outer)
+    root.append(inner)
+    outer.remove()
+    if (delivered)
+      await flush()
+    paint()
+    expect(hosts(outer, inner)).toEqual([undefined, null])
+    expect(inner.hasAttribute('drawable')).toBe(true)
+    await flush()
+    paint()
+    expect(hosts(outer, inner)).toEqual([undefined, null])
+    expect(onFault).not.toHaveBeenCalled()
+    layer.dispose()
+  })
+
+  it('没有尺寸的祖先加上属性时内层保持独立，祖先注册后改为嵌套', async () => {
+    const outer = sized()
+    Object.defineProperty(outer, 'offsetWidth', { value: 0, configurable: true })
+    const inner = glass()
+    outer.append(inner)
+    const { layer, paint, hosts } = setup(outer)
+    outer.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect(hosts(outer, inner)).toEqual([undefined, null])
+    Object.defineProperty(outer, 'offsetWidth', { value: 160 })
+    paint()
+    expect(hosts(outer, inner)).toEqual([null, outer])
+    layer.dispose()
+  })
+
+  it('页面自己写的 drawable 在来回切换后保留', async () => {
+    const outer = glass()
+    const inner = glass({ drawable: '' })
+    outer.append(inner)
+    const { layer } = setup(outer)
+    for (let i = 0; i < 4; i++) {
+      outer.toggleAttribute('data-liquid-glass')
+      await flush()
+      expect(inner.hasAttribute('drawable')).toBe(true)
+    }
+    layer.dispose()
+    expect(inner.hasAttribute('drawable')).toBe(true)
+  })
+
+  it('来回切换时，内层之下的元素始终归最外层的玻璃', async () => {
+    const outer = glass()
+    const inner = glass()
+    const picture = sized()
+    picture.setAttribute('data-glass-place', 'below')
+    inner.append(picture)
+    outer.append(inner)
+    const { layer, paint, surfaceOf, onFault } = setup(outer)
+    for (const [owner, other] of [
+      [inner, outer],
+      [outer, inner],
+      [inner, outer],
+    ] as const) {
+      outer.toggleAttribute('data-liquid-glass')
+      await flush()
+      paint()
+      expect(surfaceOf(owner)!.under.map(item => item.element)).toEqual([picture])
+      expect(surfaceOf(other)?.under ?? []).toEqual([])
+      expect(picture.hasAttribute('drawable')).toBe(true)
+    }
+    expect(onFault).not.toHaveBeenCalled()
+    layer.dispose()
+    expect(picture.hasAttribute('drawable')).toBe(false)
+  })
+})

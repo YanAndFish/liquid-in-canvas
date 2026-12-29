@@ -522,6 +522,10 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly reveal = (element: HTMLElement): void => {
     if (!element.offsetWidth || !element.offsetHeight)
       return
+    this.registerQuietly(element)
+  }
+
+  private registerQuietly(element: HTMLElement): void {
     this.quiet = true
     try {
       this.registerWithin(element)
@@ -602,35 +606,125 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.placedTop = initial.rect.top
       surface.placedWidth = initial.rect.width
       surface.placedHeight = initial.rect.height
-      surface.onScroll = () => {
-        surface.dirty = true
-        this.onInvalidate()
-      }
-      surface.onTransitionEnd = () => {
-        surface.dirty = true
-        this.onInvalidate()
-      }
-      if (!this.waiting.delete(element))
-        this.sizes?.observe(element, { box: 'border-box' })
-      element.addEventListener('scroll', surface.onScroll, { capture: true, passive: true })
-      element.addEventListener('transitionend', surface.onTransitionEnd)
+      this.attach(surface)
     }
 
     this.stopWaiting(element)
     this.surfaces.push(surface)
     this.byElement.set(element, surface)
+    for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
+      const nested = this.byElement.get(inner)
+      if (nested)
+        this.settle(nested)
+    }
     this.onInvalidate()
   }
 
-  private unregister(surface: GlassSurface): void {
+  private attach(surface: GlassSurface): void {
+    const element = surface.element
+    surface.onScroll = () => {
+      surface.dirty = true
+      this.onInvalidate()
+    }
+    surface.onTransitionEnd = () => {
+      surface.dirty = true
+      this.onInvalidate()
+    }
+    if (!this.waiting.delete(element))
+      this.sizes?.observe(element, { box: 'border-box' })
+    element.addEventListener('scroll', surface.onScroll, { capture: true, passive: true })
+    element.addEventListener('transitionend', surface.onTransitionEnd)
+  }
+
+  private detach(surface: GlassSurface): void {
+    const element = surface.element
+    if (!surface.host)
+      this.sizes?.unobserve(element)
+    if (surface.retryTimer !== null) {
+      window.clearTimeout(surface.retryTimer)
+      surface.retryTimer = null
+    }
+    element.removeEventListener('scroll', surface.onScroll, { capture: true })
+    element.removeEventListener('transitionend', surface.onTransitionEnd)
+    for (const item of surface.under)
+      this.releaseUnder(item)
+    surface.under.length = 0
+    if (!surface.host)
+      clearElementGeometry(this.canvas, element)
+    if (surface.addedDrawable)
+      releaseDrawable(element)
+    if (this.paintToggle.delete(element) || element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
+      element.style.boxShadow = ''
+  }
+
+  private settle(surface: GlassSurface): void {
+    const element = surface.element
+    if (this.disposed || !hasAttr(element, GLASS_ATTR) || !sharesCanvas(this.root, element)) {
+      this.unregister(surface)
+      return
+    }
+    const outer = element.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
+    const host = outer
+      ? this.byElement.get(outer)
+      : null
+    if (host === undefined) {
+      if (surface.host && this.byElement.get(surface.host.element) !== surface.host)
+        this.unregister(surface, false)
+      return
+    }
+    if (host?.host)
+      this.unregister(surface, false)
+    else if (host !== surface.host)
+      this.rehost(surface, host)
+  }
+
+  private rehost(surface: GlassSurface, host: GlassSurface | null): void {
+    const element = surface.element
+    if (host) {
+      this.detach(surface)
+      this.dropContent(surface)
+      surface.addedDrawable = false
+    }
+    else {
+      const size = this.textureSize(element)
+      const content = this.createContentTexture(size.width, size.height)
+      if (!content) {
+        this.unregister(surface, false)
+        return
+      }
+      surface.content = content
+      surface.textureWidth = size.width
+      surface.textureHeight = size.height
+      surface.addedDrawable = claimDrawable(element)
+      surface.underDirty = true
+      this.attach(surface)
+    }
+    surface.host = host
+    surface.volume.host = host?.id ?? null
+    surface.tail.host = surface.volume.host
+    surface.placed = false
+    surface.paintPending = false
+    surface.contentComplete = false
+    surface.sizeDirty = false
+    surface.dirty = true
+    surface.settleFrames = 4
+    const anchor = this.resolveAnchor(element, surface.options)
+    if (anchor !== surface.anchor) {
+      surface.anchor = anchor
+      surface.snapFlow = true
+    }
+    this.onInvalidate()
+  }
+
+  private unregister(surface: GlassSurface, morphs = true): void {
     if (this.byElement.get(surface.element) !== surface)
       return
-    for (const other of [...this.surfaces]) {
-      if (other.host === surface)
-        this.unregister(other)
-    }
     this.byElement.delete(surface.element)
     this.surfaces.splice(this.surfaces.indexOf(surface), 1)
+    for (const other of [...this.surfaces]) {
+      if (other.host === surface)
+        this.settle(other)
+    }
     for (const other of this.surfaces) {
       if (other.partner === surface)
         other.partner = null
@@ -647,29 +741,14 @@ export class LiquidGlassLayer implements GlassFrameHost {
     }
     surface.partner = null
     surface.volume.link = null
-    const morphing = surface.options.morph !== null
+    const morphing = morphs
+      && surface.options.morph !== null
       && surface.hasVolume
       && !this.disposed
       && !this.reducedMotion()
     if (morphing)
       this.leaving.push({ surface, consumed: false })
-    if (!surface.host)
-      this.sizes?.unobserve(surface.element)
-    if (surface.retryTimer !== null) {
-      window.clearTimeout(surface.retryTimer)
-      surface.retryTimer = null
-    }
-    surface.element.removeEventListener('scroll', surface.onScroll, { capture: true })
-    surface.element.removeEventListener('transitionend', surface.onTransitionEnd)
-    for (const item of surface.under)
-      this.releaseUnder(item)
-    surface.under.length = 0
-    if (!surface.host)
-      clearElementGeometry(this.canvas, surface.element)
-    if (surface.addedDrawable)
-      releaseDrawable(surface.element)
-    if (this.paintToggle.delete(surface.element) || surface.element.style.boxShadow.includes('rgba(0, 0, 0, 0)'))
-      surface.element.style.boxShadow = ''
+    this.detach(surface)
     if (morphing)
       this.startAnimation()
     else if (this.fades(surface))
@@ -963,6 +1042,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
   private handleMutations(records: MutationRecord[]): void {
     let invalidated = false
+    const exposed: HTMLElement[] = []
     for (const record of records) {
       if (record.type !== 'attributes' || record.attributeName !== 'style' || !this.byElement.has(record.target as HTMLElement))
         this.mutationTime = performance.now()
@@ -975,13 +1055,11 @@ export class LiquidGlassLayer implements GlassFrameHost {
           }
           else {
             const surface = this.byElement.get(target)
-            if (surface) {
+            if (surface)
               this.unregister(surface)
-            }
-            else {
+            else
               this.stopWaiting(target)
-              this.registerWithin(target)
-            }
+            exposed.push(target)
           }
           invalidated = true
           continue
@@ -1038,6 +1116,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
       }
     }
+    for (const element of exposed)
+      this.registerQuietly(element)
     if (invalidated)
       this.onInvalidate()
   }
