@@ -104,7 +104,6 @@ export async function mountLiquidGlass(options: MountLiquidGlassOptions): Promis
     backend.stage.dispose()
     if (root.parentElement === backend.canvas)
       backend.canvas.before(root)
-    root.removeAttribute('drawable')
     backend.canvas.remove()
   }
 

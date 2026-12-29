@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CanvasStage } from '../../src/CanvasStage'
+import { mountLiquidGlass } from '../../src/mount'
 import { installElementGeometry } from '../helpers/element-geometry'
 import { createFakeGpu } from '../helpers/fake-gpu'
 
@@ -10,6 +11,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../src/gpu', async importOriginal => ({
   ...await importOriginal<typeof import('../../src/gpu')>(),
   createStageDevice: mocks.createStageDevice,
+}))
+
+vi.mock('../../src/support', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/support')>(),
+  detectStageSupport: () => ({ supported: true, report: {}, missing: [] }),
 }))
 
 const resizeCallbacks: ((entries: { target: Element, contentRect: DOMRect }[]) => void)[] = []
@@ -110,6 +116,19 @@ async function setup(root: HTMLElement = document.createElement('div')) {
     failures,
     uploads,
   }
+}
+
+function mountCanvas(root: HTMLElement, prepare: (canvas: HTMLCanvasElement) => void = () => {}) {
+  return mountLiquidGlass({
+    root,
+    mode: 'canvas',
+    beforeStart: () => {
+      const canvas = root.parentElement as HTMLCanvasElement
+      canvas.requestPaint = vi.fn()
+      installElementGeometry(canvas, { width: 160, height: 60 })
+      prepare(canvas)
+    },
+  })
 }
 
 function unpainted(): DOMException {
@@ -634,5 +653,63 @@ describe('两个舞台之间移动', () => {
     for (const element of [root, overlay, ...page.children])
       element.removeAttribute('drawable')
     expect(() => stage.dispose()).not.toThrow()
+  })
+})
+
+describe('mountLiquidGlass 与 drawable', () => {
+  it.each(['前景层', '玻璃之下的元素'])('外层舞台的%s单独挂载并销毁后，外层舞台继续绘制', async (kind) => {
+    const { page, overlay, stage, onFault, paint } = await setup()
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    page.firstElementChild!.append(picture)
+    overlay.append(document.createElement('span'))
+    await flush()
+    paint()
+    const target = kind === '前景层'
+      ? overlay
+      : picture
+    expect(target.hasAttribute('drawable')).toBe(true)
+
+    const mount = await mountCanvas(target)
+    mount.dispose()
+    expect(target.hasAttribute('drawable')).toBe(true)
+    await flush()
+    expect(paint()).toBe(1)
+    expect(target.hasAttribute('drawable')).toBe(true)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+    expect(target.hasAttribute('drawable')).toBe(false)
+  })
+
+  it.each([true, false])('销毁后根元素的 drawable 恢复为挂载前的状态（页面自己写了：%s）', async (authored) => {
+    const { stage } = await setup()
+    const root = document.createElement('div')
+    root.toggleAttribute('drawable', authored)
+    document.body.append(root)
+    const mount = await mountCanvas(root)
+    expect(root.hasAttribute('drawable')).toBe(true)
+    mount.dispose()
+    expect(root.hasAttribute('drawable')).toBe(authored)
+    stage.dispose()
+  })
+
+  it('初始化或启动中途失败时不残留 drawable', async () => {
+    const { stage } = await setup()
+    const root = document.createElement('div')
+    document.body.append(root)
+    const failure = new Error('failed')
+    await expect(mountCanvas(root, (canvas) => {
+      canvas.updateElementGeometry = () => {
+        throw failure
+      }
+    })).rejects.toBe(failure)
+    expect(root.hasAttribute('drawable')).toBe(false)
+    expect(root.parentElement).toBe(document.body)
+
+    mocks.createStageDevice.mockRejectedValueOnce(failure)
+    await expect(mountCanvas(root)).rejects.toBe(failure)
+    expect(root.hasAttribute('drawable')).toBe(false)
+    expect(root.parentElement).toBe(document.body)
+    stage.dispose()
   })
 })
