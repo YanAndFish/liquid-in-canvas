@@ -26,10 +26,11 @@ export class StageFrame {
     const gpu = this.gpu
     const frame = gpu.frame
     const list = this.list
+    if (!frame.uploadPainted(root, page.texture))
+      return
     frame.begin()
     list.reset()
     const { width, height } = this.canvas
-    frame.upload(root, page.texture)
     list.push(PAGE_RENDER_ORDER, gpu.blitOpaque.get(SLOT_CANVAS), frame.full(HEADER_FLOATS, width, height) * 4, page.group)
     const overlay = this.overlay
     if (overlay)

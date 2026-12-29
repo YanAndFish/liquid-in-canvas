@@ -6,7 +6,7 @@ import type { GlassFrameHost } from './glass-frame.hot'
 import type { GlassOptions } from './options'
 import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } from './surface'
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
-import { clearElementGeometry, ownsElement } from '../element-geometry'
+import { clearElementGeometry, ownsElement, sharesCanvas } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
@@ -334,7 +334,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
   prune(): void {
     for (const surface of [...this.surfaces]) {
-      if (!this.root.contains(surface.element))
+      if (!sharesCanvas(this.root, surface.element))
         this.unregister(surface)
     }
   }
@@ -379,7 +379,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     const under = surface.under
     for (let i = under.length - 1; i >= 0; i--) {
       const item = under[i]!
-      if (surface.host || !surface.element.contains(item.element) || !item.element.matches(UNDER_SELECTOR)) {
+      if (surface.host || !sharesCanvas(surface.element, item.element) || !item.element.matches(UNDER_SELECTOR)) {
         this.releaseUnder(item)
         under.splice(i, 1)
       }
@@ -387,7 +387,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     if (surface.host)
       return
     for (const element of surface.element.querySelectorAll<HTMLElement>(UNDER_SELECTOR)) {
-      if (under.some(item => item.element === element))
+      if (!sharesCanvas(surface.element, element) || under.some(item => item.element === element))
         continue
       const size = this.textureSize(element)
       const content = this.createContentTexture(size.width, size.height)
@@ -488,7 +488,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private register(element: HTMLElement): void {
-    if (this.byElement.has(element) || !this.root.contains(element))
+    if (this.byElement.has(element) || !sharesCanvas(this.root, element))
       return
     if (!ownsElement(this.canvas, this.root)) {
       this.rescan = true
@@ -506,8 +506,10 @@ export class LiquidGlassLayer implements GlassFrameHost {
     const options = parseGlassOptions(element, this.theme())
     const anchor = this.resolveAnchor(element, options)
     const initial = this.place(element, anchor)
-    if (!initial.rect.width || !initial.rect.height)
+    if (!initial.rect.width || !initial.rect.height) {
+      this.rescan ||= !this.shownNow(this.root)
       return
+    }
     if (!this.getBackdrop() || !this.frame)
       return
 
@@ -1008,7 +1010,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private unregisterWithin(node: HTMLElement): void {
-    if (this.root.contains(node))
+    if (sharesCanvas(this.root, node))
       return
     for (const surface of [...this.surfaces]) {
       if (node.contains(surface.element))
@@ -1170,8 +1172,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
       if (this.byElement.get(surface.element) !== surface)
         return
       surface.dirty = true
-      if (surface.visible)
+      if (!surface.visible)
+        return
+      if (ownsElement(this.canvas, this.root) && this.shownNow(surface.element))
         this.kickPaint(surface)
+      else
+        surface.paintPending = false
     }, 180)
   }
 

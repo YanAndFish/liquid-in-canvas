@@ -46,7 +46,15 @@ async function setup() {
   canvas.requestPaint = vi.fn()
   const requireOwned = installElementGeometry(canvas, { width: 160, height: 60 })
   const { device, queue } = createFakeGpu()
-  queue.drawElementImageToTexture.mockImplementation(({ source }: { source: Element }) => requireOwned(source, 'drawElementImageToTexture'))
+  const failures = new Map<Element, Error>()
+  const uploads: Element[] = []
+  queue.drawElementImageToTexture.mockImplementation(({ source }: { source: Element }) => {
+    requireOwned(source, 'drawElementImageToTexture')
+    const failure = failures.get(source)
+    if (failure)
+      throw failure
+    uploads.push(source)
+  })
   const pass = {
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
@@ -100,7 +108,24 @@ async function setup() {
     stage,
     onFault,
     paint,
+    failures,
+    uploads,
   }
+}
+
+function unpainted(): DOMException {
+  return new DOMException('Failed to execute \'drawElementImageToTexture\' on \'GPUQueue\': No cached paint record for element.', 'InvalidStateError')
+}
+
+function setShown(root: HTMLElement, shown: boolean): void {
+  for (const element of root.querySelectorAll<HTMLElement>('[data-liquid-glass]'))
+    element.checkVisibility = () => shown
+}
+
+function nestedCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas')
+  canvas.setAttribute('content', 'drawable')
+  return canvas
 }
 
 beforeEach(() => {
@@ -122,6 +147,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   document.body.replaceChildren()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -272,6 +298,181 @@ describe('元素离开画布', () => {
     expect(stage.getMetrics()).toMatchObject({ cssWidth: 400, cssHeight: 300 })
     expect(onFault).not.toHaveBeenCalled()
     stage.dispose()
+  })
+
+  it.each([
+    ['变更记录送达之前', false],
+    ['变更记录送达之后', true],
+  ])('玻璃移进根元素里的另一块画布时注销，移回后重新注册（%s绘制）', async (_, observed) => {
+    const { canvas, page, stage, onFault, paint } = await setup()
+    const element = page.firstElementChild as HTMLElement
+    const inner = nestedCanvas()
+    page.append(inner)
+    await flush()
+    inner.append(element)
+    element.getClientRects = () => [
+      new DOMRect(300, 300, 160, 60),
+    ] as unknown as DOMRectList
+    vi.mocked(canvas.updateElementGeometry).mockClear()
+    if (observed)
+      await flush()
+    expect(paint()).toBe(1)
+    expect(element.hasAttribute('drawable')).toBe(false)
+    const setAttribute = vi.spyOn(element, 'setAttribute')
+    element.className = 'changed'
+    await flush()
+    expect(paint()).toBe(1)
+    expect(setAttribute).not.toHaveBeenCalledWith('drawable', '')
+    expect(canvas.updateElementGeometry).not.toHaveBeenCalledWith(element, expect.anything())
+
+    page.append(element)
+    await flush()
+    expect(paint()).toBe(1)
+    expect(element.hasAttribute('drawable')).toBe(true)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it.each([
+    ['变更记录送达之前', false],
+    ['变更记录送达之后', true],
+  ])('玻璃之下的元素移进玻璃里的另一块画布时释放，移回后恢复（%s绘制）', async (_, observed) => {
+    const { canvas, page, stage, onFault, paint } = await setup()
+    const host = page.firstElementChild!
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    const inner = nestedCanvas()
+    host.append(picture, inner)
+    await flush()
+    paint()
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    inner.append(picture)
+    Object.defineProperty(picture, 'offsetLeft', { value: 500, configurable: true })
+    vi.mocked(canvas.updateElementGeometry).mockClear()
+    if (observed)
+      await flush()
+    expect(paint()).toBe(1)
+    await flush()
+    expect(paint()).toBe(1)
+    expect(picture.hasAttribute('drawable')).toBe(false)
+    expect(canvas.updateElementGeometry).not.toHaveBeenCalledWith(picture, expect.anything())
+
+    host.append(picture)
+    await flush()
+    expect(paint()).toBe(1)
+    expect(picture.hasAttribute('drawable')).toBe(true)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('根元素还没有绘制记录时跳过这一帧，不请求重绘，有记录后恢复', async () => {
+    const { canvas, root, stage, onFault, paint, failures } = await setup()
+    failures.set(root, unpainted())
+    vi.mocked(canvas.requestPaint).mockClear()
+    expect(paint()).toBe(0)
+    expect(paint()).toBe(0)
+    expect(canvas.requestPaint).not.toHaveBeenCalled()
+    failures.delete(root)
+    expect(paint()).toBe(1)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it.each([
+    [
+      '移出画布',
+      (root: HTMLElement) => root.remove(),
+      (root: HTMLElement, canvas: HTMLCanvasElement) => canvas.append(root),
+    ],
+    [
+      '隐藏',
+      (root: HTMLElement) => setShown(root, false),
+      (root: HTMLElement) => setShown(root, true),
+    ],
+  ])('根元素%s期间不反复请求重绘，恢复后重新上传玻璃内容', async (_, hide, show) => {
+    vi.useFakeTimers()
+    const { canvas, root, page, stage, paint, uploads } = await setup()
+    hide(root)
+    window.dispatchEvent(new Event('resize'))
+    await vi.advanceTimersByTimeAsync(3000)
+    vi.mocked(canvas.requestPaint).mockClear()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(canvas.requestPaint).not.toHaveBeenCalled()
+
+    show(root, canvas)
+    uploads.length = 0
+    expect(paint()).toBe(1)
+    expect(uploads).toEqual(expect.arrayContaining([...page.children]))
+    stage.dispose()
+  })
+
+  it('根元素隐藏期间添加的玻璃没有尺寸，恢复后的第一帧注册', async () => {
+    const { root, page, stage, onFault, paint, failures } = await setup()
+    failures.set(root, unpainted())
+    root.checkVisibility = () => false
+    let rect = new DOMRect()
+    const added = document.createElement('div')
+    added.setAttribute('data-liquid-glass', '')
+    Object.defineProperties(added, {
+      offsetWidth: {
+        get: () => rect.width,
+      },
+      offsetHeight: {
+        get: () => rect.height,
+      },
+      offsetParent: {
+        get: () => page,
+      },
+    })
+    added.getClientRects = () => [rect] as unknown as DOMRectList
+    page.append(added)
+    await flush()
+    expect(paint()).toBe(0)
+    expect(added.hasAttribute('drawable')).toBe(false)
+
+    failures.delete(root)
+    root.checkVisibility = () => true
+    rect = new DOMRect(20, 100, 160, 60)
+    expect(paint()).toBe(1)
+    expect(added.hasAttribute('drawable')).toBe(true)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('前景层还没有绘制记录时只跳过前景层', async () => {
+    const { overlay, stage, onFault, paint, failures } = await setup()
+    overlay.append(document.createElement('span'))
+    failures.set(overlay, unpainted())
+    expect(paint()).toBe(1)
+    failures.delete(overlay)
+    expect(paint()).toBe(1)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it.each([
+    [
+      '根元素',
+      'root',
+      new DOMException('Canvas is lost.', 'InvalidStateError'),
+    ],
+    [
+      '根元素',
+      'root',
+      new TypeError('Only drawable descendants of the <canvas> element can be passed.'),
+    ],
+    [
+      '前景层',
+      'overlay',
+      new DOMException('Canvas is lost.', 'InvalidStateError'),
+    ],
+  ] as const)('%s上传遇到其他错误时仍然报告故障', async (_, target, failure) => {
+    const context = await setup()
+    context.overlay.append(document.createElement('span'))
+    context.failures.set(context[target], failure)
+    expect(context.paint()).toBe(0)
+    expect(context.onFault).toHaveBeenCalledExactlyOnceWith(failure)
+    context.stage.dispose()
   })
 
   it('前景层移除后停止上传，放回后恢复', async () => {

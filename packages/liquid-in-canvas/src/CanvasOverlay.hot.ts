@@ -44,7 +44,8 @@ export class CanvasOverlay {
       this.target = target
     }
     const frame = this.gpu.frame
-    frame.upload(this.element, target.texture)
+    if (!frame.uploadPainted(this.element, target.texture))
+      return
     list.push(this.renderOrder, this.gpu.blitLayer.get(SLOT_CANVAS), frame.full(HEADER_FLOATS, width, height) * 4, target.group)
   }
 

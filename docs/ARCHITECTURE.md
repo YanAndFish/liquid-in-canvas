@@ -85,11 +85,13 @@ src/tuner/, tuner.ts    调参面板（原生 DOM），经 liquid-in-canvas/tune
 7. **前景**（`CanvasOverlay`）：`[data-stage-overlay]` 单独上传，画在低层玻璃之上。
 8. **画布遍**：页面快照、前景、体积与玻璃内容按绘制顺序画进画布。
 
-**元素离开画布**：玻璃以是否仍在根元素里为准，移除或移到根元素之外都会注销。通常由 `MutationObserver` 的回调注销；绘制先于回调时，`GlassFrame.sync()` 在测量之前调用 `prune()` 补上。前景层离开画布期间不上传，放回后恢复。`[data-glass-place="below"]` 的元素移出所在的玻璃后，即使绘制先于回调也不再更新它的几何，回调之后释放。
+**元素离开画布**：玻璃以是否仍在根元素里、且与根元素之间没有隔着另一块 `<canvas>` 为准（`element-geometry.ts` 的 `sharesCanvas()`，注册、注销、帧内清理与 `below` 元素共用），移除、移到根元素之外或移进根元素里的另一块画布都会注销，移回后重新注册。通常由 `MutationObserver` 的回调注销；绘制先于回调时，`GlassFrame.sync()` 在测量之前调用 `prune()` 补上。前景层离开画布期间不上传，放回后恢复。`[data-glass-place="below"]` 的元素移出所在的玻璃后，即使绘制先于回调也不再更新它的几何，回调之后释放。
 
 根元素自己离开画布（移除、移到别处，或画布连同根元素移出文档）不算故障：`CanvasStage.draw()` 直接跳过，画布保留最后一帧，不调用 `onFault`，尺寸变化留到恢复时应用。期间添加的玻璃暂不注册，由 `LiquidGlassLayer` 记下，放回后的第一帧重新扫描根元素补上。放回时浏览器会自行触发 `paint`，不需要调用 `invalidate()`。
 
-Chrome 159 起，`updateElementGeometry()` 与 `clearElementGeometry()` 只接受最近的 `<canvas>` 祖先是这块画布、且仍在文档里的元素，否则抛出 `InvalidStateError`；在 `paint` 里抛出会让舞台停止绘制并调用 `onFault`。清除几何统一经过 `element-geometry.ts` 的 `clearElementGeometry()`，元素已离开画布时跳过；是否仍属于画布由同一文件的 `ownsElement()` 判断。浏览器会保留离开元素上的旧几何，但它只在元素带有 `drawable` 且位于画布里时生效：注销时会去掉舞台加上的 `drawable`，重新注册时写入新的几何，所以不需要补清除。
+**没有绘制记录**：根元素、画布或前景层隐藏（`display: none`、`visibility: hidden`、`content-visibility: hidden`），或者刚在更早的 `paint` 监听里放回时，`drawElementImageToTexture()` 抛出 `No cached paint record for element`。这是暂时状态：根元素缺记录时跳过整帧，画布保留上一帧；前景层缺记录时只跳过前景层。`checkVisibility()` 不能可靠预判（隐藏的根元素里有可见的后代时仍能上传，祖先的 `content-visibility` 和刚放回的元素则判断不出来），所以 `FrameEncoder.uploadPainted()` 只识别这一种错误，其他错误照常抛出并触发 `onFault`。重新可以绘制时浏览器会自行触发 `paint`，舞台不轮询；玻璃内容的重试计时器在根元素离开画布或玻璃隐藏时也停止，恢复后的第一帧再上传。根元素隐藏期间添加的玻璃没有尺寸，同样在恢复后的第一帧重新扫描注册。
+
+Chrome 159 起，`updateElementGeometry()` 与 `clearElementGeometry()` 只接受仍在文档里、最近的 `<canvas>` 祖先是这块画布、且带有 `drawable` 属性的元素，否则抛出 `InvalidStateError`；在 `paint` 里抛出会让舞台停止绘制并调用 `onFault`。清除几何统一经过 `element-geometry.ts` 的 `clearElementGeometry()`，元素已离开画布时跳过，并且总是先清除几何、再去掉 `drawable`；是否仍属于画布由同一文件的 `ownsElement()` 判断。浏览器会保留离开元素上的旧几何，但它只在元素带有 `drawable` 且位于画布里时生效：注销时会去掉舞台加上的 `drawable`，重新注册时写入新的几何，所以不需要补清除。
 
 ### GPU 结构
 
