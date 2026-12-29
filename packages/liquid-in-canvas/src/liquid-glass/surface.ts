@@ -134,6 +134,7 @@ export interface GlassSurface extends ContentSource {
   flow: LiquidFlow | null
   snapFlow: boolean
   pending: boolean
+  splits: boolean
   inherited: boolean
   partner: GlassSurface | null
   scopes: readonly HTMLElement[]
@@ -156,7 +157,6 @@ export interface GlassSurface extends ContentSource {
   visible: boolean
   fullyVisible: boolean
   addedDrawable: boolean
-  resizeObserver: ResizeObserver | null
   retryTimer: number | null
   onScroll: () => void
   onTransitionEnd: () => void
@@ -214,6 +214,7 @@ export function createSurface(init: SurfaceInit): GlassSurface {
     flow: null,
     snapFlow: true,
     pending: false,
+    splits: true,
     inherited: false,
     partner: null,
     sizeDirty: false,
@@ -228,7 +229,6 @@ export function createSurface(init: SurfaceInit): GlassSurface {
     contentComplete: false,
     visible: false,
     fullyVisible: false,
-    resizeObserver: null,
     retryTimer: null,
     onScroll: () => {},
     onTransitionEnd: () => {},

@@ -178,6 +178,7 @@ beforeEach(() => {
     }
 
     observe() {}
+    unobserve() {}
     disconnect() {}
   })
   vi.stubGlobal('matchMedia', () => ({ matches: false }))
