@@ -12,6 +12,8 @@ vi.mock('../../src/gpu', async importOriginal => ({
   createStageDevice: mocks.createStageDevice,
 }))
 
+const resizeCallbacks: ((entries: { target: Element, contentRect: DOMRect }[]) => void)[] = []
+
 function sized<T extends HTMLElement>(element: T, rect: DOMRect): T {
   Object.defineProperties(element, {
     offsetWidth: { value: rect.width },
@@ -102,12 +104,17 @@ async function setup() {
 }
 
 beforeEach(() => {
+  resizeCallbacks.length = 0
   vi.stubGlobal('DOMMatrix', class {
     translate() {
       return this
     }
   })
   vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: (entries: { target: Element, contentRect: DOMRect }[]) => void) {
+      resizeCallbacks.push(callback)
+    }
+
     observe() {}
     disconnect() {}
   })
@@ -189,6 +196,80 @@ describe('元素离开画布', () => {
     expect(paint()).toBe(1)
     expect(picture.hasAttribute('drawable')).toBe(false)
     expect(host.hasAttribute('drawable')).toBe(true)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('玻璃之下的元素移出画布后，变更记录送达之前就绘制时不更新它的几何', async () => {
+    const { canvas, page, stage, onFault, paint } = await setup()
+    const host = page.firstElementChild!
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    host.append(picture)
+    await flush()
+    paint()
+    expect(canvas.updateElementGeometry).toHaveBeenCalledWith(picture, expect.anything())
+    document.body.append(picture)
+    Object.defineProperty(picture, 'offsetLeft', { value: 500 })
+    vi.mocked(canvas.updateElementGeometry).mockClear()
+    expect(paint()).toBe(1)
+    expect(canvas.updateElementGeometry).not.toHaveBeenCalledWith(picture, expect.anything())
+    await flush()
+    expect(paint()).toBe(1)
+    expect(picture.hasAttribute('drawable')).toBe(false)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it.each([
+    [
+      '根元素移除',
+      (root: HTMLElement) => root.remove(),
+    ],
+    [
+      '根元素移到别处',
+      (root: HTMLElement) => document.body.append(root),
+    ],
+    [
+      '画布连同根元素移除',
+      (_: HTMLElement, canvas: HTMLCanvasElement) => canvas.remove(),
+    ],
+  ])('%s期间暂停绘制，放回后恢复，并注册期间添加的玻璃', async (_, detach) => {
+    const { canvas, root, page, stage, onFault, paint } = await setup()
+    detach(root, canvas)
+    expect(paint()).toBe(0)
+    const added = glass()
+    page.append(added)
+    await flush()
+    expect(paint()).toBe(0)
+    expect(added.hasAttribute('drawable')).toBe(false)
+
+    if (!canvas.isConnected)
+      document.body.append(canvas)
+    if (root.parentElement !== canvas)
+      canvas.append(root)
+    expect(paint()).toBe(1)
+    expect(added.hasAttribute('drawable')).toBe(true)
+    expect(canvas.updateElementGeometry).toHaveBeenCalledWith(added, expect.anything())
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('根元素不在画布期间改变尺寸，放回后按新尺寸绘制', async () => {
+    const { canvas, root, stage, onFault, paint } = await setup()
+    root.remove()
+    resizeCallbacks[0]!([
+      {
+        target: canvas,
+        contentRect: new DOMRect(0, 0, 400, 300),
+      },
+    ])
+    vi.mocked(canvas.updateElementGeometry).mockClear()
+    expect(paint()).toBe(0)
+    expect(canvas.updateElementGeometry).not.toHaveBeenCalled()
+    canvas.append(root)
+    expect(paint()).toBe(1)
+    expect(stage.getMetrics()).toMatchObject({ cssWidth: 400, cssHeight: 300 })
     expect(onFault).not.toHaveBeenCalled()
     stage.dispose()
   })

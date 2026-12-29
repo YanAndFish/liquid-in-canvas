@@ -1064,7 +1064,7 @@ export class GlassFrame {
   private measureUnder(surface: GlassSurface, item: UnderContent, changed: readonly Element[], visible: boolean): void {
     const element = item.element
     item.visible = false
-    if (!visible || !this.shown(element))
+    if (!visible || !surface.element.contains(element) || !this.shown(element))
       return
     const rect = item.rect
     const width = element.offsetWidth

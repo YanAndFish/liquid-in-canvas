@@ -6,7 +6,7 @@ import type { GlassFrameHost } from './glass-frame.hot'
 import type { GlassOptions } from './options'
 import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } from './surface'
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
-import { clearElementGeometry } from '../element-geometry'
+import { clearElementGeometry, ownsElement } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
@@ -183,6 +183,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private optics: GlassOptics
   private fieldCache: boolean
   private shadingSplit = Infinity
+  private rescan = false
   private started = false
   private disposed = false
 
@@ -234,6 +235,10 @@ export class LiquidGlassLayer implements GlassFrameHost {
   sync(event: Event | undefined, list: DrawList): boolean {
     if (!this.started || this.disposed || !this.frame)
       return false
+    if (this.rescan) {
+      this.rescan = false
+      this.scan()
+    }
     return this.frame.sync((event as PaintEventLike | undefined)?.changedElements ?? NO_ELEMENTS, list)
   }
 
@@ -483,8 +488,12 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private register(element: HTMLElement): void {
-    if (this.byElement.has(element) || !element.isConnected || !this.root.contains(element))
+    if (this.byElement.has(element) || !this.root.contains(element))
       return
+    if (!ownsElement(this.canvas, this.root)) {
+      this.rescan = true
+      return
+    }
     const outer = element.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
     if (outer)
       this.register(outer)
