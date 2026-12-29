@@ -17,7 +17,7 @@ docs                        Design notes, visual references, performance records
 
 ## Commands
 
-Node `>=20.19`, pnpm `12.9.1` (pinned via `packageManager`).
+Node `>=20.19`, pnpm `12.31.0` (pinned via `packageManager`).
 
 ```sh
 pnpm install

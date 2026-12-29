@@ -110,7 +110,7 @@ The round button in the bottom-right corner opens a **glass tuner**. It switches
 
 ## Development
 
-Requires Node.js `>=20.19` and pnpm `12.9.1`.
+Requires Node.js `>=20.19` and pnpm `12.31.0`.
 
 ```sh
 pnpm install

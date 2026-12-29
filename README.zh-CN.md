@@ -110,7 +110,7 @@ console.log(glass.mode) // 'canvas'、'svg' 或 'css'
 
 ## 开发
 
-需要 Node.js `>=20.19` 和 pnpm `12.9.1`。
+需要 Node.js `>=20.19` 和 pnpm `12.31.0`。
 
 ```sh
 pnpm install
