@@ -539,7 +539,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private wait(element: HTMLElement): void {
-    if (this.waiting.has(element))
+    if (this.waiting.has(element) || !sharesCanvas(this.root, element))
       return
     this.waiting.add(element)
     this.sizes?.observe(element, { box: 'border-box' })
@@ -555,7 +555,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
       return
     this.stopWaiting(element)
     for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
-      if (!this.byElement.has(inner))
+      const outer = inner.parentElement?.closest(GLASS_SELECTOR)
+      if (!this.byElement.has(inner) && !(outer && element.contains(outer)))
         this.wait(inner)
     }
   }
@@ -674,17 +675,28 @@ export class LiquidGlassLayer implements GlassFrameHost {
     this.stopWaiting(element)
     this.surfaces.push(surface)
     this.byElement.set(element, surface)
+    this.registerWithin(element, waited)
+    this.onInvalidate()
+  }
+
+  private registerWithin(element: HTMLElement, waited: boolean): void {
     for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
       const nested = this.byElement.get(inner)
       if (nested) {
         this.settle(nested)
         continue
       }
+      if (this.waiting.has(inner)) {
+        this.reveal(inner)
+        continue
+      }
+      const outer = inner.parentElement?.closest<HTMLElement>(GLASS_SELECTOR)
+      if (outer && !this.byElement.has(outer))
+        continue
       if (waited)
         this.wait(inner)
       this.register(inner)
     }
-    this.onInvalidate()
   }
 
   private attach(surface: GlassSurface): void {
@@ -1137,12 +1149,10 @@ export class LiquidGlassLayer implements GlassFrameHost {
         const target = record.target as HTMLElement
         const name = record.attributeName ?? ''
         if (name === GLASS_ATTR) {
-          for (const glass of glassesWithin(target)) {
-            if (glass !== target && this.waiting.has(glass))
-              this.reveal(glass)
-            else
-              this.register(glass)
-          }
+          if (hasAttr(target, GLASS_ATTR))
+            this.register(target)
+          else
+            this.registerWithin(target, false)
           invalidated = true
           continue
         }

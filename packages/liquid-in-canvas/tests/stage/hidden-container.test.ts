@@ -589,6 +589,89 @@ describe('等待注册的玻璃与嵌套关系的变化', () => {
     layer.dispose()
   })
 
+  it.each([
+    ['增加', false],
+    ['去掉', true],
+  ])('祖先%s玻璃标记时，顶层里正在等待的玻璃和它里面的玻璃继续等待，离开顶层后注册', async (_, marked) => {
+    const { root, layer, paint, registered } = setup()
+    const middle = glass()
+    const inner = glass()
+    middle.append(inner)
+    const container = hiddenContainer(middle)
+    const ancestor = marked
+      ? glass()
+      : sized()
+    ancestor.append(container)
+    root.append(ancestor)
+    layer.start()
+    topLayer.add(container)
+    container.style.display = 'block'
+    ancestor.toggleAttribute('data-liquid-glass')
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([ancestor, middle, inner].map(registered)).toEqual([!marked, false, false])
+    ancestor.toggleAttribute('data-liquid-glass')
+    await flush()
+    paint()
+    expect([ancestor, middle, inner].map(registered)).toEqual([marked, false, false])
+    topLayer.delete(container)
+    paint()
+    expect([middle, inner].map(registered)).toEqual([true, !marked])
+    layer.dispose()
+  })
+
+  it('等待中的外层不再是玻璃，它的祖先同时成为玻璃，顶层里的内层继续等待', async () => {
+    const { root, layer, paint, registered } = setup()
+    const inner = glass()
+    const outer = glass()
+    outer.append(inner)
+    const container = hiddenContainer(outer)
+    const ancestor = sized()
+    ancestor.append(container)
+    root.append(ancestor)
+    layer.start()
+    topLayer.add(container)
+    container.style.display = 'block'
+    outer.removeAttribute('data-liquid-glass')
+    ancestor.setAttribute('data-liquid-glass', '')
+    await flush()
+    expect([ancestor, inner].map(registered)).toEqual([true, false])
+    topLayer.delete(container)
+    paint()
+    expect(registered(inner)).toBe(true)
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '显示',
+      (_: HTMLElement, container: HTMLElement) => {
+        container.style.display = 'block'
+      },
+    ],
+    [
+      '不再是玻璃',
+      (outer: HTMLElement) => outer.removeAttribute('data-liquid-glass'),
+    ],
+  ])('等待中的外层%s后，里面另一块画布里的玻璃不进入等待', async (_, change) => {
+    const { root, layer } = setup()
+    const foreign = glass()
+    const canvas = document.createElement('canvas')
+    canvas.setAttribute('content', 'drawable')
+    canvas.append(foreign)
+    const outer = glass()
+    outer.append(canvas)
+    const container = hiddenContainer(outer)
+    root.append(container)
+    layer.start()
+    change(outer, container)
+    await flush()
+    LayoutResizeObserver.layout()
+    expect(LayoutResizeObserver.watches(foreign)).toBe(false)
+    layer.dispose()
+  })
+
   it('已注册的外层在顶层里不再是玻璃，里面各层当场更新', async () => {
     const { root, layer, onFault, registered } = setup()
     const outer = glass()
