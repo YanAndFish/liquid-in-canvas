@@ -100,12 +100,16 @@ src/tuner/, tuner.ts    调参面板（原生 DOM），经 liquid-in-canvas/tune
 
 **顶层期间的显示效果**：根元素进入顶层时，页面由浏览器直接绘制，布局与交互正常，但玻璃只剩文字等 HTML 内容，没有模糊、折射与染色；前景层进入顶层时只有它自己由浏览器绘制，其余页面与玻璃照常。没有改为降级到 `svg`：降级要把根元素移出画布，浏览器会因此立即退出全屏或关闭弹出层，用户无法进入全屏，之后也不会恢复 `canvas`。需要全屏时保留完整玻璃效果，应对画布（`mount.canvas`）或 `<html>` 调用 `requestFullscreen()`，此时绘制记录不受影响。
 
-**没有尺寸的玻璃**：注册时宽或高为零的玻璃（自身、容器或根元素为 `display: none`，或者还没有内容）放进 `LiquidGlassLayer` 的等待集合，有了尺寸再注册。显示的原因可以是内联样式、类名、`hidden` 属性，也可以是没有 DOM 变更记录的样式表与媒体查询，所以不从变更记录推断，而是看尺寸：
+**等待注册的玻璃**：注册时宽或高为零的玻璃（自身、容器或根元素为 `display: none`，或者还没有内容）放进 `LiquidGlassLayer` 的等待集合，有了尺寸再注册。显示的原因可以是内联样式、类名、`hidden` 属性，也可以是没有 DOM 变更记录的样式表与媒体查询，所以不从变更记录推断，而是看尺寸：
 
 - **`ResizeObserver`**：在布局之后、同一帧的 `paint` 之前触发，玻璃从第一帧起就单独绘制，不会先把内容画进页面快照。观察 `border-box`，只有内边距的玻璃也能触发。隐藏期间没有回调，不轮询，也不请求重绘。
 - **帧内检查**：`ResizeObserver` 对 `display: inline` 的元素始终报告零尺寸。`sync()` 开头对等待集合里的元素各读一次 `offsetWidth` / `offsetHeight`，补上这类玻璃，它们的内容在第一帧还留在页面快照里。检查只在已经发生的绘制里进行，开销与等待的玻璃数量成正比，集合为空时跳过，不遍历页面。
 
-注册前后共用整层的一个 `ResizeObserver`：如果在回调里另建观察器观察同一元素，浏览器会在 `window` 上报告 `ResizeObserver loop completed with undelivered notifications`。外层玻璃没有注册时，嵌套在里面的玻璃不单独等待，随外层一起注册。这样注册的玻璃与启动时扫描到的一样直接到位，不分裂。元素移除、移到根元素之外或去掉 `data-liquid-glass` 后不再等待。
+注册前后共用整层的一个 `ResizeObserver`：如果在回调里另建观察器观察同一元素，浏览器会在 `window` 上报告 `ResizeObserver loop completed with undelivered notifications`。外层玻璃没有注册时，嵌套在里面的玻璃不单独等待，随外层一起注册。元素移除、移到根元素之外或去掉 `data-liquid-glass` 后不再等待。
+
+- **迁移**：等待后注册的玻璃不按 `data-glass-morph-from` 分裂，但仍会接手 400 ms 内离开的同名玻璃，例如同时移除一块并显示另一块。根元素隐藏期间等待的玻璃在恢复后直接到位，两者都不播放。
+- **顶层**：玻璃自身或它到画布之间的祖先在浏览器顶层时（`inTopLayer()`）同样等待，例如 popover、`<dialog>` 或全屏元素里的玻璃。它们在顶层里没有材质；注册后浏览器会把 `canvasTransform` 的位移算进所在滚动容器的溢出，撑出滚动条，`contain` 与 `overflow: clip` 都挡不住。离开顶层时浏览器会触发 `paint`，由帧内检查注册，尺寸没有变化也不会遗漏。进入顶层之前已经注册的玻璃不受影响。
+- **属性变化**：既没有注册也不在等待的玻璃，在自身或内部元素的属性变化后重新尝试注册，例如随外层玻璃一起注销的内层玻璃。
 
 Chrome 159 起，`updateElementGeometry()` 与 `clearElementGeometry()` 只接受仍在文档里、最近的 `<canvas>` 祖先是这块画布、且带有 `drawable` 属性的元素，否则抛出 `InvalidStateError`；在 `paint` 里抛出会让舞台停止绘制并调用 `onFault`。清除几何统一经过 `element-geometry.ts` 的 `clearElementGeometry()`，元素已离开画布或已没有 `drawable` 时跳过，并且总是先清除几何、再去掉 `drawable`；是否仍属于画布由同一文件的 `ownsElement()` 判断。浏览器会保留离开元素上的旧几何，但它只在元素带有 `drawable` 且位于画布里时生效：注销时会去掉舞台加上的 `drawable`，重新注册时写入新的几何，所以不需要补清除。
 

@@ -169,6 +169,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly entering: GlassSurface[] = []
   private readonly leaving: Leaving[] = []
   private quiet = false
+  private revealing = false
   private resourceTime = -Infinity
   private mutationTime = -Infinity
   private pressed: HTMLElement | null = null
@@ -523,12 +524,14 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly reveal = (element: HTMLElement): void => {
     if (!element.offsetWidth || !element.offsetHeight)
       return
-    this.quiet = true
+    this.quiet = this.rescan
+    this.revealing = true
     try {
       this.registerWithin(element)
     }
     finally {
       this.quiet = false
+      this.revealing = false
     }
   }
 
@@ -547,11 +550,16 @@ export class LiquidGlassLayer implements GlassFrameHost {
       : null
     if (outer && (!host || host.host))
       return
+    if (inTopLayer(this.canvas, element)) {
+      this.wait(element)
+      return
+    }
 
     const options = parseGlassOptions(element, this.theme())
     const anchor = this.resolveAnchor(element, options)
     const initial = this.place(element, anchor)
     if (!initial.rect.width || !initial.rect.height) {
+      this.rescan ||= !this.shownNow(this.root)
       this.wait(element)
       return
     }
@@ -590,6 +598,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.flow = new LiquidFlow(surface.layout)
       if (!this.quiet && !this.reducedMotion()) {
         surface.pending = true
+        surface.splits = !this.revealing
         this.entering.push(surface)
       }
     }
@@ -764,6 +773,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
       }
       return
     }
+    if (!surface.splits)
+      return
     for (const from of surface.options.morphFrom) {
       const source = this.findPresent(from, surface)
       if (!source)
@@ -1006,6 +1017,11 @@ export class LiquidGlassLayer implements GlassFrameHost {
         if (surface) {
           surface.dirty = true
           invalidated = true
+        }
+        else {
+          const glass = target.closest<HTMLElement>(GLASS_SELECTOR)
+          if (glass && !this.byElement.has(glass) && !this.waiting.has(glass))
+            this.register(glass)
         }
         continue
       }

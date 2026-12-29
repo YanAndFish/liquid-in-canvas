@@ -153,7 +153,21 @@ function setup() {
   }
 }
 
+const topLayer = new Set<Element>()
+
 beforeEach(() => {
+  topLayer.clear()
+  const computedStyle = globalThis.getComputedStyle
+  vi.stubGlobal('getComputedStyle', (element: Element, pseudo?: string | null) => {
+    const style = computedStyle(element, pseudo)
+    const getPropertyValue = style.getPropertyValue.bind(style)
+    style.getPropertyValue = name => name === 'overlay'
+      ? topLayer.has(element)
+        ? 'auto'
+        : 'none'
+      : getPropertyValue(name)
+    return style
+  })
   vi.stubGlobal('DOMMatrix', class {
     translate() {
       return this
@@ -312,7 +326,7 @@ describe('隐藏容器里的玻璃', () => {
   })
 
   it('用 CSS 显示的玻璃直接到位，不从来源分裂', () => {
-    const { root, layer } = setup()
+    const { root, layer, paint } = setup()
     const source = glass()
     source.setAttribute('data-glass-morph', 'source')
     const element = glass()
@@ -324,7 +338,8 @@ describe('隐藏容器里的玻璃', () => {
     container.style.display = 'block'
     LayoutResizeObserver.layout()
     expect(layer.surfaces).toHaveLength(2)
-    expect(layer.morphPending).toBe(false)
+    paint()
+    expect(layer.surfaces.every(surface => surface.partner === null)).toBe(true)
     layer.dispose()
   })
 
@@ -401,5 +416,153 @@ describe('隐藏容器里的玻璃', () => {
     expect(observers).toHaveLength(1)
     layer.dispose()
     expect(LayoutResizeObserver.active.size).toBe(0)
+  })
+})
+
+describe('外层玻璃离开后的内层玻璃', () => {
+  it.each([
+    [
+      '去掉 data-liquid-glass',
+      (outer: HTMLElement) => outer.removeAttribute('data-liquid-glass'),
+    ],
+    [
+      '在内层移走后移除',
+      (outer: HTMLElement, inner: HTMLElement) => {
+        outer.after(inner)
+        outer.remove()
+      },
+    ],
+  ])('外层%s，内层的属性变化后重新注册', async (_, leave) => {
+    const { root, layer, registered } = setup()
+    const outer = glass()
+    const inner = glass()
+    outer.append(inner)
+    root.append(outer)
+    layer.start()
+    expect([outer, inner].map(registered)).toEqual([true, true])
+    leave(outer, inner)
+    await flush()
+    inner.classList.add('hover')
+    await flush()
+    expect([outer, inner].map(registered)).toEqual([false, true])
+    layer.dispose()
+  })
+})
+
+describe('隐藏的同名玻璃', () => {
+  function pair() {
+    const context = setup()
+    const from = glass()
+    const to = glass()
+    for (const element of [from, to])
+      element.setAttribute('data-glass-morph', 'x')
+    return { ...context, from, to }
+  }
+
+  it.each([
+    [
+      '自身',
+      (to: HTMLElement) => to,
+    ],
+    [
+      '容器',
+      (to: HTMLElement) => to.parentElement!,
+    ],
+  ])('%s显示的同时移除另一块，接手它的体积', async (_, target) => {
+    const { root, layer, paint, from, to } = pair()
+    const container = sized()
+    container.append(to)
+    target(to).style.display = 'none'
+    root.append(from, container)
+    layer.start()
+    paint()
+    from.remove()
+    target(to).style.display = 'block'
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    const surface = layer.surfaces.find(item => item.element === to)!
+    expect(surface.outgoing).not.toBeNull()
+    expect(layer.fading).toHaveLength(0)
+    layer.dispose()
+  })
+
+  it('根元素隐藏期间换上的玻璃在恢复后直接到位', async () => {
+    const { root, layer, paint, from, to } = pair()
+    root.append(from)
+    layer.start()
+    paint()
+    root.style.display = 'none'
+    from.remove()
+    root.append(to)
+    await flush()
+    LayoutResizeObserver.layout()
+    root.style.display = 'block'
+    LayoutResizeObserver.layout()
+    paint()
+    expect(layer.surfaces.find(item => item.element === to)!.outgoing).toBeNull()
+    layer.dispose()
+  })
+})
+
+describe('浏览器顶层里的玻璃', () => {
+  function popover() {
+    const context = setup()
+    const element = glass()
+    const container = hiddenContainer(element)
+    context.root.append(container)
+    context.layer.start()
+    LayoutResizeObserver.layout()
+    const open = (): void => {
+      topLayer.add(container)
+      container.style.display = 'block'
+    }
+    return { ...context, element, container, open }
+  }
+
+  it('显示后继续等待，不注册，也不请求重绘', async () => {
+    const { layer, element, paint, onInvalidate, registered, open } = popover()
+    onInvalidate.mockClear()
+    open()
+    for (let i = 0; i < 5; i++) {
+      await flush()
+      LayoutResizeObserver.layout()
+      paint()
+    }
+    element.classList.add('hover')
+    await flush()
+    expect(registered(element)).toBe(false)
+    expect(element.hasAttribute('drawable')).toBe(false)
+    expect(onInvalidate).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('resize'))
+    expect(registered(element)).toBe(false)
+    layer.dispose()
+  })
+
+  it('离开顶层后仍然显示时，尺寸不变也在下一帧注册', () => {
+    const { layer, element, container, paint, registered, open } = popover()
+    open()
+    LayoutResizeObserver.layout()
+    paint()
+    expect(registered(element)).toBe(false)
+    topLayer.delete(container)
+    expect(LayoutResizeObserver.layout()).toBe(0)
+    paint()
+    expect(registered(element)).toBe(true)
+    layer.dispose()
+  })
+
+  it('随顶层关闭而隐藏，之后在页面里显示时注册', () => {
+    const { layer, element, container, registered, open } = popover()
+    open()
+    LayoutResizeObserver.layout()
+    topLayer.delete(container)
+    container.style.display = 'none'
+    LayoutResizeObserver.layout()
+    expect(registered(element)).toBe(false)
+    container.style.display = 'block'
+    LayoutResizeObserver.layout()
+    expect(registered(element)).toBe(true)
+    layer.dispose()
   })
 })
