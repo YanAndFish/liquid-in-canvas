@@ -92,10 +92,13 @@ src/tuner/, tuner.ts    调参面板（原生 DOM），经 liquid-in-canvas/tune
 **没有绘制记录**：根元素或前景层没有绘制记录时，`drawElementImageToTexture()` 抛出 `No cached paint record for element`。`FrameEncoder.uploadPainted()` 把错误交给 `PaintRecordWatch`（`paint-record.ts`）区分，其他错误照常抛出并触发 `onFault`：
 
 - **隐藏**：`checkVisibility()` 为 false，例如 `display: none`、`visibility: hidden`、离屏的 `content-visibility: auto`、收起的 `<details>`。根元素缺记录时跳过整帧，画布保留上一帧；前景层缺记录时只跳过前景层。重新显示时浏览器会自行触发 `paint`，舞台不轮询。
-- **刚放回**：元素可见，但在更早的 `paint` 监听里才放进画布，下一帧才有记录。跳过这一帧并请求重绘；连续超过 10 次仍没有记录就按故障处理，未知的情况不会被静默吞掉。
+- **在浏览器顶层**：元素自身或它到画布之间的祖先进入了顶层，例如 `requestFullscreen()`、`showPopover()`、`showModal()`。此时 `checkVisibility()` 仍为 true，但浏览器把元素直接画在页面最上面，画布里没有它的绘制记录。处理与隐藏相同，退出后浏览器会自行触发 `paint`。由 `inTopLayer()` 按 `overlay` 属性的计算值判断，它在退出动画（`transition: overlay … allow-discrete`）期间仍是 `auto`，`:fullscreen` 与 `:popover-open` 则已不匹配。
+- **刚放回**：元素可见、不在顶层，但在更早的 `paint` 监听里才放进画布，下一帧才有记录。跳过这一帧并请求重绘；连续超过 10 次仍没有记录就按故障处理，未知的情况不会被静默吞掉。
 - **没有盒子**：根元素或前景层为 `display: contents`，永远不会有记录，立即按故障处理，`auto` 模式据此降级。画布上的 `display: contents` 计算值是 `none`，属于隐藏。
 
-只在上传失败之后才判断：隐藏的根元素里有可见的后代时仍有绘制记录，不能用 `checkVisibility()` 预先跳过。玻璃内容的重试计时器在根元素离开画布或玻璃隐藏时也停止，恢复后的第一帧再上传。
+只在上传失败之后才判断：隐藏的根元素里有可见的后代时仍有绘制记录，不能用 `checkVisibility()` 预先跳过。玻璃内容的重试计时器在根元素离开画布、玻璃隐藏或位于顶层时也停止，恢复后的第一帧再上传。
+
+**顶层期间的显示效果**：根元素进入顶层时，页面由浏览器直接绘制，布局与交互正常，但玻璃只剩文字等 HTML 内容，没有模糊、折射与染色；前景层进入顶层时只有它自己由浏览器绘制，其余页面与玻璃照常。没有改为降级到 `svg`：降级要把根元素移出画布，浏览器会因此立即退出全屏或关闭弹出层，用户无法进入全屏，之后也不会恢复 `canvas`。需要全屏时保留完整玻璃效果，应对画布（`mount.canvas`）或 `<html>` 调用 `requestFullscreen()`，此时绘制记录不受影响。
 
 **没有尺寸的玻璃**：注册时宽或高为零的玻璃（自身、容器或根元素为 `display: none`，或者还没有内容）放进 `LiquidGlassLayer` 的等待集合，有了尺寸再注册。显示的原因可以是内联样式、类名、`hidden` 属性，也可以是没有 DOM 变更记录的样式表与媒体查询，所以不从变更记录推断，而是看尺寸：
 

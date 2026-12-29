@@ -8,6 +8,7 @@ import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } fr
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
 import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable, sharesCanvas } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
+import { inTopLayer } from '../paint-record'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
 import { LiquidFlow } from './flow.hot'
@@ -1218,7 +1219,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.dirty = true
       if (!surface.visible)
         return
-      if (ownsElement(this.canvas, this.root) && this.shownNow(surface.element))
+      if (ownsElement(this.canvas, this.root) && this.shownNow(surface.element) && !inTopLayer(this.canvas, surface.element))
         this.kickPaint(surface)
       else
         surface.paintPending = false
