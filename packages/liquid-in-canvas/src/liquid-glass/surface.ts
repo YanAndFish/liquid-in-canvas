@@ -134,6 +134,7 @@ export interface GlassSurface extends ContentSource {
   flow: LiquidFlow | null
   snapFlow: boolean
   pending: boolean
+  splits: boolean
   inherited: boolean
   partner: GlassSurface | null
   scopes: readonly HTMLElement[]
@@ -213,6 +214,7 @@ export function createSurface(init: SurfaceInit): GlassSurface {
     flow: null,
     snapFlow: true,
     pending: false,
+    splits: true,
     inherited: false,
     partner: null,
     sizeDirty: false,

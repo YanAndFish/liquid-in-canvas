@@ -8,6 +8,7 @@ import type { GlassGhost, GlassSurface, OutgoingContent, Rect, UnderContent } fr
 import { attr, GLASS_ATTR, GLASS_PLACE_ATTR, hasAttr } from '../contract'
 import { claimDrawable, clearElementGeometry, ownsElement, releaseDrawable, sharesCanvas } from '../element-geometry'
 import { createElementTexture, disposeElementTexture } from '../gpu'
+import { inTopLayer } from '../paint-record'
 import { reducedMotionQuery } from '../shared/motion'
 import { onGlassDefaultsChange } from './defaults'
 import { LiquidFlow } from './flow.hot'
@@ -149,6 +150,38 @@ function pickByScope<T>(
   return null
 }
 
+function glassesWithin(node: HTMLElement): HTMLElement[] {
+  const elements = [
+    ...node.querySelectorAll<HTMLElement>(GLASS_SELECTOR),
+  ]
+  if (node.matches(GLASS_SELECTOR))
+    elements.unshift(node)
+  return elements
+}
+
+function toggledElements(records: readonly MutationRecord[]): Set<HTMLElement> {
+  const toggled = new Set<HTMLElement>()
+  for (const record of records) {
+    if (record.type === 'attributes' && record.attributeName === GLASS_ATTR)
+      toggled.add(record.target as HTMLElement)
+  }
+  return toggled
+}
+
+function mountedNodes(records: readonly MutationRecord[]): Set<Node> {
+  const mounted = new Set<Node>()
+  const moved = new Set<Node>()
+  for (const record of records) {
+    for (const node of record.removedNodes)
+      moved.add(node)
+    for (const node of record.addedNodes) {
+      if (!moved.has(node))
+        mounted.add(node)
+    }
+  }
+  return mounted
+}
+
 export class LiquidGlassLayer implements GlassFrameHost {
   readonly surfaces: GlassSurface[] = []
   readonly ghosts: GlassGhost[] = []
@@ -168,6 +201,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private readonly entering: GlassSurface[] = []
   private readonly leaving: Leaving[] = []
   private quiet = false
+  private revealing = false
   private resourceTime = -Infinity
   private mutationTime = -Infinity
   private pressed: HTMLElement | null = null
@@ -433,7 +467,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
       return true
     }
     catch {
-      window.setTimeout(this.onInvalidate, UNDER_RETRY_MS)
+      if (!inTopLayer(this.canvas, item.element))
+        window.setTimeout(this.onInvalidate, UNDER_RETRY_MS)
       return false
     }
   }
@@ -483,14 +518,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private scan(): void {
-    this.quiet = true
-    try {
-      for (const element of this.root.querySelectorAll<HTMLElement>(GLASS_SELECTOR))
-        this.register(element)
-    }
-    finally {
-      this.quiet = false
-    }
+    this.registerLate(this.root.querySelectorAll<HTMLElement>(GLASS_SELECTOR), true)
   }
 
   private wait(element: HTMLElement): void {
@@ -503,6 +531,23 @@ export class LiquidGlassLayer implements GlassFrameHost {
   private stopWaiting(element: HTMLElement): void {
     if (this.waiting.delete(element))
       this.sizes?.unobserve(element)
+  }
+
+  private passWaiting(element: HTMLElement): void {
+    if (!this.waiting.has(element))
+      return
+    this.stopWaiting(element)
+    for (const inner of element.querySelectorAll<HTMLElement>(GLASS_SELECTOR)) {
+      if (!this.byElement.has(inner) && !inner.parentElement?.closest(GLASS_SELECTOR))
+        this.wait(inner)
+    }
+  }
+
+  private awaits(element: HTMLElement): boolean {
+    let current: HTMLElement | null = element
+    while (current && !this.waiting.has(current))
+      current = current.parentElement
+    return current !== null
   }
 
   private handleSizes(entries: readonly ResizeObserverEntry[]): void {
@@ -520,18 +565,21 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private readonly reveal = (element: HTMLElement): void => {
-    if (!element.offsetWidth || !element.offsetHeight)
+    if (!element.offsetWidth || !element.offsetHeight || inTopLayer(this.canvas, element))
       return
-    this.registerQuietly(element)
+    this.registerLate(glassesWithin(element), this.rescan)
   }
 
-  private registerQuietly(element: HTMLElement): void {
-    this.quiet = true
+  private registerLate(elements: Iterable<HTMLElement>, quiet: boolean, revealing = true): void {
+    this.quiet = quiet
+    this.revealing = revealing
     try {
-      this.registerWithin(element)
+      for (const element of elements)
+        this.register(element)
     }
     finally {
       this.quiet = false
+      this.revealing = false
     }
   }
 
@@ -555,6 +603,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
     const anchor = this.resolveAnchor(element, options)
     const initial = this.place(element, anchor)
     if (!initial.rect.width || !initial.rect.height) {
+      this.rescan ||= !this.shownNow(this.root)
       this.wait(element)
       return
     }
@@ -593,6 +642,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.flow = new LiquidFlow(surface.layout)
       if (!this.quiet && !this.reducedMotion()) {
         surface.pending = true
+        surface.splits = !this.revealing
         this.entering.push(surface)
       }
     }
@@ -841,6 +891,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
       }
       return
     }
+    if (!surface.splits)
+      return
     for (const from of surface.options.morphFrom) {
       const source = this.findPresent(from, surface)
       if (!source)
@@ -1041,8 +1093,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
 
   private handleMutations(records: MutationRecord[]): void {
     let invalidated = false
-    const exposed: HTMLElement[] = []
-    const moved = new Set<Node>()
+    const toggled = toggledElements(records)
+    const mounted = mountedNodes(records)
     for (const record of records) {
       if (record.type !== 'attributes' || record.attributeName !== 'style' || !this.byElement.has(record.target as HTMLElement))
         this.mutationTime = performance.now()
@@ -1055,12 +1107,13 @@ export class LiquidGlassLayer implements GlassFrameHost {
           }
           else {
             const surface = this.byElement.get(target)
-            if (surface)
+            if (surface) {
               this.unregister(surface)
-            else
-              this.stopWaiting(target)
+            }
+            else {
+              this.passWaiting(target)
+            }
           }
-          exposed.push(target)
           invalidated = true
           continue
         }
@@ -1084,21 +1137,22 @@ export class LiquidGlassLayer implements GlassFrameHost {
           surface.dirty = true
           invalidated = true
         }
+        else {
+          const glass = target.closest<HTMLElement>(GLASS_SELECTOR)
+          if (glass && !this.byElement.has(glass))
+            this.registerLate(glassesWithin(glass), false, this.awaits(glass))
+        }
         continue
       }
 
       if (record.type === 'childList') {
         for (const node of record.removedNodes) {
-          if (!(node instanceof HTMLElement))
-            continue
-          if (sharesCanvas(this.root, node))
-            moved.add(node)
-          else
+          if (node instanceof HTMLElement && !sharesCanvas(this.root, node))
             this.unregisterWithin(node)
         }
         for (const node of record.addedNodes) {
           if (node instanceof HTMLElement)
-            this.placeWithin(node, moved, exposed)
+            this.placeWithin(node, mounted, toggled)
         }
         const surface = this.surfaceOwner(record.target as HTMLElement)
         if (surface) {
@@ -1120,41 +1174,35 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
       }
     }
-    for (const element of exposed)
-      this.registerQuietly(element)
+    for (const element of toggled) {
+      for (const glass of glassesWithin(element)) {
+        if (this.waiting.has(glass))
+          this.reveal(glass)
+        else
+          this.registerLate([glass], true)
+      }
+    }
     if (invalidated)
       this.onInvalidate()
   }
 
-  private registerWithin(node: HTMLElement): void {
-    if (node.matches(GLASS_SELECTOR))
-      this.register(node)
-    for (const element of node.querySelectorAll<HTMLElement>(GLASS_SELECTOR))
-      this.register(element)
-  }
-
-  private placeWithin(node: HTMLElement, moved: ReadonlySet<Node>, exposed: HTMLElement[]): void {
-    const elements = [
-      ...node.querySelectorAll<HTMLElement>(GLASS_SELECTOR),
-    ]
-    if (node.matches(GLASS_SELECTOR))
-      elements.unshift(node)
-    for (const element of elements) {
+  private placeWithin(node: HTMLElement, mounted: ReadonlySet<Node>, toggled: ReadonlySet<HTMLElement>): void {
+    for (const element of glassesWithin(node)) {
       const surface = this.byElement.get(element)
       if (surface)
         this.settle(surface)
-      else if (this.movedWithin(element, node, moved))
-        exposed.push(element)
-      else
+      else if (toggled.has(element) || this.mountedWithin(element, node, mounted))
         this.register(element)
+      else
+        this.registerLate([element], this.rescan || !this.waiting.has(element))
     }
   }
 
-  private movedWithin(element: HTMLElement, node: HTMLElement, moved: ReadonlySet<Node>): boolean {
+  private mountedWithin(element: HTMLElement, node: HTMLElement, mounted: ReadonlySet<Node>): boolean {
     let current: HTMLElement | null = element
-    while (current && current !== node && !moved.has(current))
+    while (current && current !== node && !mounted.has(current))
       current = current.parentElement
-    return current !== null && moved.has(current)
+    return current !== null && mounted.has(current)
   }
 
   private unregisterWithin(node: HTMLElement): void {
@@ -1324,7 +1372,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
       surface.dirty = true
       if (!surface.visible)
         return
-      if (ownsElement(this.canvas, this.root) && this.shownNow(surface.element))
+      if (ownsElement(this.canvas, this.root) && this.shownNow(surface.element) && !inTopLayer(this.canvas, surface.element))
         this.kickPaint(surface)
       else
         surface.paintPending = false

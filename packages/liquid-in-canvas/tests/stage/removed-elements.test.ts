@@ -18,6 +18,7 @@ vi.mock('../../src/support', async importOriginal => ({
   detectStageSupport: () => ({ supported: true, report: {}, missing: [] }),
 }))
 
+const topLayer = new Set<Element>()
 const resizeCallbacks: ((entries: { target: Element, contentRect: DOMRect }[]) => void)[] = []
 
 function sized<T extends HTMLElement>(element: T, rect: DOMRect): T {
@@ -140,6 +141,12 @@ function setShown(root: HTMLElement, shown: boolean): void {
     element.checkVisibility = () => shown
 }
 
+function setTopLayer(element: Element, active: boolean): void {
+  topLayer[active
+    ? 'add'
+    : 'delete'](element)
+}
+
 function nestedCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas')
   canvas.setAttribute('content', 'drawable')
@@ -148,6 +155,18 @@ function nestedCanvas(): HTMLCanvasElement {
 
 beforeEach(() => {
   resizeCallbacks.length = 0
+  topLayer.clear()
+  const computedStyle = globalThis.getComputedStyle
+  vi.stubGlobal('getComputedStyle', (element: Element, pseudo?: string | null) => {
+    const style = computedStyle(element, pseudo)
+    const getPropertyValue = style.getPropertyValue.bind(style)
+    style.getPropertyValue = name => name === 'overlay'
+      ? topLayer.has(element)
+        ? 'auto'
+        : 'none'
+      : getPropertyValue(name)
+    return style
+  })
   vi.stubGlobal('DOMMatrix', class {
     translate() {
       return this
@@ -410,6 +429,79 @@ describe('元素离开画布', () => {
     stage.dispose()
   })
 
+  it.each([
+    ['根元素', 'root', 0],
+    ['前景层', 'overlay', 1],
+  ] as const)('%s在浏览器顶层期间跳过上传，不报告故障，退出后恢复', async (_, target, submitted) => {
+    const { canvas, stage, onFault, paint, failures, uploads, ...elements } = await setup()
+    elements.overlay.append(document.createElement('span'))
+    const element = elements[target]
+    for (let round = 0; round < 2; round++) {
+      setTopLayer(element, true)
+      failures.set(element, unpainted())
+      vi.mocked(canvas.requestPaint).mockClear()
+      for (let i = 0; i < 40; i++)
+        expect(paint()).toBe(submitted)
+      if (target === 'root')
+        expect(canvas.requestPaint).not.toHaveBeenCalled()
+
+      setTopLayer(element, false)
+      expect(paint()).toBe(submitted)
+      expect(canvas.requestPaint).toHaveBeenCalled()
+      failures.delete(element)
+      uploads.length = 0
+      expect(paint()).toBe(1)
+      expect(uploads).toContain(element)
+    }
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('前景层的祖先在浏览器顶层期间只跳过前景层，不报告故障，退出后恢复', async () => {
+    const { root, overlay, stage, onFault, paint, failures, uploads } = await setup()
+    const wrapper = document.createElement('div')
+    root.append(wrapper)
+    wrapper.append(overlay)
+    overlay.append(document.createElement('span'))
+    setTopLayer(wrapper, true)
+    failures.set(overlay, unpainted())
+    for (let i = 0; i < 40; i++)
+      expect(paint()).toBe(1)
+    setTopLayer(wrapper, false)
+    failures.delete(overlay)
+    uploads.length = 0
+    expect(paint()).toBe(1)
+    expect(uploads).toContain(overlay)
+    expect(onFault).not.toHaveBeenCalled()
+    stage.dispose()
+  })
+
+  it('画布所在的顶层不影响判断，元素一直没有绘制记录时仍然报告故障', async () => {
+    const { canvas, root, stage, onFault, paint, failures } = await setup()
+    setTopLayer(canvas, true)
+    const failure = unpainted()
+    failures.set(root, failure)
+    for (let i = 0; i < 40; i++)
+      paint()
+    expect(onFault).toHaveBeenCalledExactlyOnceWith(failure)
+    stage.dispose()
+  })
+
+  it('退出顶层后一直没有绘制记录时仍然报告故障', async () => {
+    const { root, stage, onFault, paint, failures } = await setup()
+    const failure = unpainted()
+    failures.set(root, failure)
+    setTopLayer(root, true)
+    for (let i = 0; i < 40; i++)
+      paint()
+    expect(onFault).not.toHaveBeenCalled()
+    setTopLayer(root, false)
+    for (let i = 0; i < 40; i++)
+      paint()
+    expect(onFault).toHaveBeenCalledExactlyOnceWith(failure)
+    stage.dispose()
+  })
+
   it.each(['root', 'overlay'] as const)('可见的元素一直没有绘制记录时报告故障（%s）', async (target) => {
     const context = await setup()
     context.overlay.append(document.createElement('span'))
@@ -447,6 +539,11 @@ describe('元素离开画布', () => {
       (root: HTMLElement) => setShown(root, false),
       (root: HTMLElement) => setShown(root, true),
     ],
+    [
+      '进入浏览器顶层',
+      (root: HTMLElement) => setTopLayer(root, true),
+      (root: HTMLElement) => setTopLayer(root, false),
+    ],
   ])('根元素%s期间不反复请求重绘，恢复后重新上传玻璃内容', async (_, hide, show) => {
     vi.useFakeTimers()
     const { canvas, root, page, stage, paint, uploads } = await setup()
@@ -461,6 +558,39 @@ describe('元素离开画布', () => {
     uploads.length = 0
     expect(paint()).toBe(1)
     expect(uploads).toEqual(expect.arrayContaining([...page.children]))
+    stage.dispose()
+  })
+
+  it('玻璃在浏览器顶层期间不为玻璃之下的元素反复请求重绘，退出后恢复上传', async () => {
+    vi.useFakeTimers()
+    const { canvas, page, stage, onFault, paint, failures, uploads } = await setup()
+    const host = page.firstElementChild!
+    const picture = sized(document.createElement('div'), new DOMRect(30, 30, 80, 40))
+    picture.setAttribute('data-glass-place', 'below')
+    host.append(picture)
+    await vi.advanceTimersByTimeAsync(0)
+    paint([...page.children])
+    setTopLayer(host, true)
+    failures.set(host, unpainted()).set(picture, unpainted())
+    paint([picture])
+    await vi.advanceTimersByTimeAsync(3000)
+    for (let i = 0; i < 5; i++) {
+      paint()
+      vi.mocked(canvas.requestPaint).mockClear()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(canvas.requestPaint).not.toHaveBeenCalled()
+    }
+
+    setTopLayer(host, false)
+    paint()
+    vi.mocked(canvas.requestPaint).mockClear()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(canvas.requestPaint).toHaveBeenCalled()
+    failures.clear()
+    uploads.length = 0
+    expect(paint()).toBe(1)
+    expect(uploads).toContain(picture)
+    expect(onFault).not.toHaveBeenCalled()
     stage.dispose()
   })
 
