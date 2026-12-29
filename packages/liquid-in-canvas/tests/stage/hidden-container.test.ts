@@ -518,6 +518,30 @@ describe('等待注册的玻璃与嵌套关系的变化', () => {
     layer.dispose()
   })
 
+  it('等待中的玻璃变为嵌套过深后，显示时不注册，也不再等待；外层离开后补注册', async () => {
+    const { root, layer, paint, registered } = setup()
+    const outer = sized()
+    const middle = glass()
+    const inner = glass()
+    inner.style.display = 'none'
+    middle.append(inner)
+    outer.append(middle)
+    root.append(outer)
+    layer.start()
+    outer.setAttribute('data-liquid-glass', '')
+    await flush()
+    inner.style.display = 'block'
+    await flush()
+    LayoutResizeObserver.layout()
+    paint()
+    expect([outer, middle, inner].map(registered)).toEqual([true, true, false])
+    expect(LayoutResizeObserver.watches(inner)).toBe(false)
+    outer.removeAttribute('data-liquid-glass')
+    await flush()
+    expect([outer, middle, inner].map(registered)).toEqual([false, true, true])
+    layer.dispose()
+  })
+
   it('等待中的外层不再是玻璃，同时插入其中的玻璃照常分裂', async () => {
     const { root, layer, paint } = setup()
     const source = named('source')
