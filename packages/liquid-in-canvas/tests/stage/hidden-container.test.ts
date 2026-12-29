@@ -529,13 +529,59 @@ describe('浏览器顶层里的玻璃', () => {
       LayoutResizeObserver.layout()
       paint()
     }
-    element.classList.add('hover')
-    await flush()
     expect(registered(element)).toBe(false)
     expect(element.hasAttribute('drawable')).toBe(false)
     expect(onInvalidate).not.toHaveBeenCalled()
-    window.dispatchEvent(new Event('resize'))
+    layer.dispose()
+  })
+
+  it.each([
+    ['容器', false],
+    ['玻璃自身', true],
+  ])('插入后%s立即进入顶层时注册', async (_, self) => {
+    const { root, layer, registered } = setup()
+    layer.start()
+    const element = glass()
+    const container = hiddenContainer(element)
+    root.append(container)
+    container.style.display = 'block'
+    topLayer.add(self
+      ? element
+      : container)
+    await flush()
+    expect(registered(element)).toBe(true)
+    expect(element.hasAttribute('drawable')).toBe(true)
+    layer.dispose()
+  })
+
+  it.each([
+    [
+      '自身',
+      (element: HTMLElement) => element,
+    ],
+    [
+      '内部元素',
+      (element: HTMLElement) => element.firstElementChild!,
+    ],
+  ])('等待期间%s的属性变化时注册，不再等待，移除后停止观察', async (_, target) => {
+    const { layer, element, paint, registered, open } = popover()
+    const child = glass()
+    element.append(document.createElement('span'), child)
+    await flush()
+    open()
+    await flush()
+    LayoutResizeObserver.layout()
     expect(registered(element)).toBe(false)
+    target(element).classList.add('hover')
+    await flush()
+    expect([element, child].map(registered)).toEqual([true, true])
+    expect(LayoutResizeObserver.layout()).toBe(0)
+    paint()
+    expect(layer.surfaces).toHaveLength(2)
+    element.remove()
+    await flush()
+    expect(registered(element)).toBe(false)
+    expect(LayoutResizeObserver.watches(element)).toBe(false)
     layer.dispose()
   })
 

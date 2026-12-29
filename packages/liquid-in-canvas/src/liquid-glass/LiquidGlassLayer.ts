@@ -523,7 +523,7 @@ export class LiquidGlassLayer implements GlassFrameHost {
   }
 
   private readonly reveal = (element: HTMLElement): void => {
-    if (!element.offsetWidth || !element.offsetHeight)
+    if (!element.offsetWidth || !element.offsetHeight || inTopLayer(this.canvas, element))
       return
     this.quiet = this.rescan
     this.revealing = true
@@ -551,10 +551,6 @@ export class LiquidGlassLayer implements GlassFrameHost {
       : null
     if (outer && (!host || host.host))
       return
-    if (inTopLayer(this.canvas, element)) {
-      this.wait(element)
-      return
-    }
 
     const options = parseGlassOptions(element, this.theme())
     const anchor = this.resolveAnchor(element, options)
@@ -1021,8 +1017,8 @@ export class LiquidGlassLayer implements GlassFrameHost {
         }
         else {
           const glass = target.closest<HTMLElement>(GLASS_SELECTOR)
-          if (glass && !this.byElement.has(glass) && !this.waiting.has(glass))
-            this.register(glass)
+          if (glass && !this.byElement.has(glass) && (!this.waiting.has(glass) || inTopLayer(this.canvas, glass)))
+            this.registerWithin(glass)
         }
         continue
       }
